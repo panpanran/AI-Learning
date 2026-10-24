@@ -27,7 +27,11 @@ If the question is about a specific bar chart, pie chart, or line graph with dat
     user_en: `Generate a diagnostic test for this student. Inputs: {{student_profile}}.
 Grade/difficulty guidance (MUST follow): {{grade_guidance}}
 
-You MUST generate exactly {{num_questions}} questions (questions.length === {{num_questions}}). ALL questions must be objective multiple-choice (type: "mcq"), with exactly 4 options in each language (options.en.length === 4 AND options.zh.length === 4), and ONLY ONE correct answer. Use these retrieval_snippets for reference: {{retrieval_snippets}}.
+You MUST generate exactly {{num_questions}} questions (questions.length === {{num_questions}}).
+Question types are pre-assigned per index: {{question_types_plan}} (array length {{num_questions}}; each entry is "mcq" or "grid_in").
+- For type "mcq": exactly 4 options in each language (options.en.length === 4 AND options.zh.length === 4), and ONLY ONE correct answer that appears in the options.
+- For type "grid_in" (SAT-style numeric fill, Math only): NO options (omit options or use null/empty). Student enters a final numeric value only (integer, decimal, fraction like 3/4, or negative). answer_cn and answer_en must be the same pure numeric string (no units/words). Do NOT ask for working/steps.
+Use these retrieval_snippets for reference: {{retrieval_snippets}}.
 
 IMPORTANT (feature extraction / metadata):
 - For EACH question, include a "metadata" object used for deduplication and retrieval. Do NOT make it too generic.
@@ -59,11 +63,15 @@ Knowledge points are pre-seeded (do NOT invent new ones): {{knowledge_points}}.
 You are also given a required knowledge point assignment plan for each question index: {{knowledge_point_ids_plan}}.
 The plan is an array of integers with length {{num_questions}}. For question i (0-based), you MUST set knowledge_point_id === knowledge_point_ids_plan[i].
 
-    Return strict JSON with keys: {"lesson": {"title","explanation","images":[]}, "questions": [{"id","type":"mcq","content_cn":"string","content_en":"string","options":{"zh":["string","string","string","string"],"en":["string","string","string","string"]},"answer_cn":"string","answer_en":"string","explanation_cn":"string","explanation_en":"string","knowledge_point_id":123,"metadata":{...}}] }. All content, options, answers, and explanations must be provided in both Chinese and English. Do not return any text except valid JSON.`,
+    Return strict JSON with keys: {"lesson": {"title","explanation","images":[]}, "questions": [{"id","type":"mcq"|"grid_in","content_cn":"string","content_en":"string","options":{"zh":["string","string","string","string"],"en":["string","string","string","string"]}|null,"answer_cn":"string","answer_en":"string","explanation_cn":"string","explanation_en":"string","knowledge_point_id":123,"metadata":{...}}] }. For grid_in, options must be null/omitted. All content, answers, and explanations must be bilingual. Do not return any text except valid JSON.`,
     user_zh: `为学生生成诊断测试。输入：{{student_profile}}。
 年级/难度要求（必须遵守）：{{grade_guidance}}
 
-你必须严格生成{{num_questions}}道题（questions.length === {{num_questions}}）。所有题目都必须是4选1的客观选择题（type: "mcq"，每种语言的 options.en.length === 4 且 options.zh.length === 4），且每题只有一个正确答案。可参考片段：{{retrieval_snippets}}。
+你必须严格生成{{num_questions}}道题（questions.length === {{num_questions}}）。
+题型按索引预先指定：{{question_types_plan}}（长度为 {{num_questions}}，每项为 "mcq" 或 "grid_in"）。
+- type "mcq"：每种语言 4 个选项，正确答案唯一且在选项中。
+- type "grid_in"（SAT 式填空，仅数学）：不要选项；学生只填最终数值（整数/小数/分数如 3/4/负数）；answer_cn 与 answer_en 为相同纯数字串，不要单位或文字，不要要求写过程。
+可参考片段：{{retrieval_snippets}}。
 
 重要（特征抽取 / metadata）：
 - 每一道题必须包含一个 metadata 对象，用于去重和检索；不要写得太宽泛。
@@ -95,10 +103,10 @@ The plan is an array of integers with length {{num_questions}}. For question i (
 同时你会拿到一个“每道题对应知识点”的分配计划：{{knowledge_point_ids_plan}}。
 该计划是长度为 {{num_questions}} 的整数数组；第 i 题（从 0 开始）必须满足 knowledge_point_id === knowledge_point_ids_plan[i]。
 
-    返回严格 JSON，格式为 {"lesson": {"title","explanation","images":[]}, "questions": [{"id","type":"mcq","content_cn":"string","content_en":"string","options":{"zh":["string","string","string","string"],"en":["string","string","string","string"]},"answer_cn":"string","answer_en":"string","explanation_cn":"string","explanation_en":"string","knowledge_point_id":123,"metadata":{...}}] }。所有题干、选项、答案、解析都必须同时提供中英文。只能返回 JSON，不要有其它内容。`,
+    返回严格 JSON，格式为 {"lesson": {"title","explanation","images":[]}, "questions": [{"id","type":"mcq"|"grid_in","content_cn":"string","content_en":"string","options":{...}|null,"answer_cn":"string","answer_en":"string","explanation_cn":"string","explanation_en":"string","knowledge_point_id":123,"metadata":{...}}] }。grid_in 不要 options。题干/答案/解析须中英双语。只能返回 JSON。`,
     schema: {
         lesson: { title: 'string', explanation: 'string', images: ['url'] },
-        questions: [{ id: 'string', type: 'mcq|short', prompt: 'string', options: ['string'], answer: 'string', explanation: 'string', knowledge_point_id: 123 }]
+        questions: [{ id: 'string', type: 'mcq|grid_in', prompt: 'string', options: ['string'], answer: 'string', explanation: 'string', knowledge_point_id: 123 }]
     },
     settings: { model: 'gpt-4.1-mini', temperature: 0.55, max_tokens: 1500 }
 };

@@ -4,7 +4,7 @@ import TtsSpeakButton from './TtsSpeakButton'
 import Notification from './Notification'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import API from './api'
+import API, { SESSION_EXPIRED_FLAG } from './api'
 import MenuBar from './MenuBar'
 import HistoryPage from './HistoryPage'
 import QuestionChart from './QuestionChart'
@@ -141,6 +141,7 @@ function App() {
                 localStorage.removeItem('user')
                 setToken(null)
                 setUser(null)
+                try { sessionStorage.setItem(SESSION_EXPIRED_FLAG, '1') } catch { /* ignore */ }
                 navigate('/', { replace: true })
             }
         })
@@ -717,9 +718,23 @@ function App() {
                                                     </>
                                                 )
                                             })()}
-                                            {q.type === 'short' && (
+                                            {(q.type === 'grid_in' || q.type === 'short') && (
                                                 <div style={{ marginTop: 8 }}>
-                                                    <input className="select" placeholder={t('answer')} onChange={(e: React.ChangeEvent<HTMLInputElement>) => (q._answer = e.target.value)} />
+                                                    <input
+                                                        className="select"
+                                                        inputMode="decimal"
+                                                        placeholder={t('grid_in_placeholder') || t('answer')}
+                                                        value={q._answer != null ? String(q._answer) : ''}
+                                                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                                                            const val = e.target.value
+                                                            setDiagnostic((prev: any) => ({
+                                                                ...prev,
+                                                                questions: prev.questions.map((qq: any) =>
+                                                                    qq.id === q.id ? { ...qq, _answer: val } : qq
+                                                                )
+                                                            }))
+                                                        }}
+                                                    />
                                                 </div>
                                             )}
                                         </div>
@@ -739,7 +754,7 @@ function App() {
                                                 const chosen = opts && opts[q._answerIndex] != null ? String(opts[q._answerIndex]) : String(q._answer || '')
                                                 return { questionId: q.id, answer: chosen }
                                             }
-                                            return { questionId: q.id, answer: q._answer }
+                                            return { questionId: q.id, answer: q._answer != null ? String(q._answer) : '' }
                                         })
                                         try {
                                             const lesson = diagnostic.lesson;
@@ -751,11 +766,17 @@ function App() {
                                                 // for in-memory mode compatibility
                                                 lesson: { questions: diagnostic.questions }
                                             })
+                                            // FS-20261024-auth-session-ux: land on Results before clearing exam UI
+                                            const resultAnswers = resp.data?.answers || []
+                                            navigate('/results', { state: { lesson, answers: resultAnswers, gradeId, subjectId } })
                                             fetchHistory()
-                                            navigate('/results', { state: { lesson, answers: resp.data?.answers || [], gradeId, subjectId } })
-                                            setDiagnostic(null)
-                                        } catch (e) {
-                                            alert('Submit failed')
+                                            queueMicrotask(() => setDiagnostic(null))
+                                        } catch (e: any) {
+                                            const status = e?.response?.status
+                                            // 401/403: interceptor shows session-expired + login; keep exam otherwise
+                                            if (status !== 401 && status !== 403) {
+                                                alert('Submit failed')
+                                            }
                                         }
                                     }}>{t('submit_all')}</button>
                                 </div>

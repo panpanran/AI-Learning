@@ -19,8 +19,8 @@ async function persistQuestion({
     let insertedId = null;
     try {
         const ins = await pool.query(
-            `INSERT INTO questions(content_cn, content_en, options, content_options_hash, metadata, embedding, answer_cn, answer_en, explanation_cn, explanation_en, knowledge_point_id, grade_id, subject_id)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+            `INSERT INTO questions(content_cn, content_en, options, content_options_hash, metadata, embedding, answer_cn, answer_en, explanation_cn, explanation_en, knowledge_point_id, grade_id, subject_id, question_type)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
              ON CONFLICT (content_options_hash) DO UPDATE
              SET content_cn = EXCLUDED.content_cn,
                  content_en = EXCLUDED.content_en,
@@ -33,13 +33,14 @@ async function persistQuestion({
                  explanation_en = EXCLUDED.explanation_en,
                  knowledge_point_id = EXCLUDED.knowledge_point_id,
                  grade_id = EXCLUDED.grade_id,
-                 subject_id = EXCLUDED.subject_id
+                 subject_id = EXCLUDED.subject_id,
+                 question_type = EXCLUDED.question_type
              WHERE questions.retired_at IS NULL
              RETURNING id`,
             [
                 q.content_cn,
                 q.content_en,
-                JSON.stringify(q.options),
+                q.options == null ? null : JSON.stringify(q.options),
                 q.content_options_hash,
                 q.metadata ? JSON.stringify(q.metadata) : null,
                 Array.isArray(q.embedding) ? q.embedding : null,
@@ -50,6 +51,7 @@ async function persistQuestion({
                 q.knowledge_point_id || null,
                 gradeId,
                 subjectId,
+                String(q.type || q.question_type || 'mcq').toLowerCase() === 'grid_in' ? 'grid_in' : 'mcq',
             ]
         );
         insertedId = ins.rows[0] ? Number(ins.rows[0].id) : null;

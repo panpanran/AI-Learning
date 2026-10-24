@@ -12,25 +12,32 @@ def _count_matches(options: list[str], answer: str) -> int:
     return sum(1 for opt in options if normalize_text(opt) == norm)
 
 
-def _check_schema(q: dict[str, Any]) -> tuple[bool, list[str], dict[str, list[str]] | None]:
+def _check_schema(q: dict[str, Any]) -> tuple[bool, list[str], dict[str, list[str]] | None, str]:
     failures: list[str] = []
-    if normalize_text(q.get("type") or "mcq") != "mcq":
-        failures.append("type must be mcq")
-    bilingual = extract_bilingual_options(q.get("options"))
-    if not bilingual:
-        failures.append("options missing or invalid bilingual shape")
+    qtype = normalize_text(q.get("type") or "mcq").lower()
+    if qtype not in ("mcq", "grid_in"):
+        failures.append("type must be mcq or grid_in")
+    bilingual = None
+    if qtype == "grid_in":
+        maybe = extract_bilingual_options(q.get("options"))
+        if maybe and (any(normalize_text(x) for x in maybe["zh"]) or any(normalize_text(x) for x in maybe["en"])):
+            failures.append("grid_in must not have choices")
     else:
-        if len(bilingual["zh"]) != 4:
-            failures.append("options.zh must have 4 items")
-        if len(bilingual["en"]) != 4:
-            failures.append("options.en must have 4 items")
+        bilingual = extract_bilingual_options(q.get("options"))
+        if not bilingual:
+            failures.append("options missing or invalid bilingual shape")
+        else:
+            if len(bilingual["zh"]) != 4:
+                failures.append("options.zh must have 4 items")
+            if len(bilingual["en"]) != 4:
+                failures.append("options.en must have 4 items")
     for field in [
         "content_cn", "content_en", "answer_cn", "answer_en",
         "explanation_cn", "explanation_en",
     ]:
         if not normalize_text(q.get(field)):
             failures.append(f"{field} is required")
-    return len(failures) == 0, failures, bilingual
+    return len(failures) == 0, failures, bilingual, qtype
 
 
 def run_diagnostic_rules(
@@ -50,7 +57,7 @@ def run_diagnostic_rules(
         failures: list[str] = []
         rules: dict[str, Any] = {}
 
-        schema_ok, _, bilingual = _check_schema(q)
+        schema_ok, _, bilingual, qtype = _check_schema(q)
         rules["schema_valid"] = schema_ok
         if not schema_ok:
             failures.append("schema_valid")
@@ -60,21 +67,29 @@ def run_diagnostic_rules(
         if not bilingual:
             bilingual = extract_bilingual_options(q.get("options"))
 
-        rules["answer_in_options"] = bool(
-            bilingual
-            and answer_cn
-            and answer_en
-            and any(normalize_text(o) == answer_cn for o in bilingual["zh"])
-            and any(normalize_text(o) == answer_en for o in bilingual["en"])
-        )
-        if not rules["answer_in_options"]:
-            failures.append("answer_in_options")
+        if qtype == "grid_in":
+            rules["answer_in_options"] = bool(answer_cn and answer_en)
+            rules["single_correct"] = bool(answer_cn and answer_en)
+            if not rules["answer_in_options"]:
+                failures.append("answer_in_options")
+            if not rules["single_correct"]:
+                failures.append("single_correct")
+        else:
+            rules["answer_in_options"] = bool(
+                bilingual
+                and answer_cn
+                and answer_en
+                and any(normalize_text(o) == answer_cn for o in bilingual["zh"])
+                and any(normalize_text(o) == answer_en for o in bilingual["en"])
+            )
+            if not rules["answer_in_options"]:
+                failures.append("answer_in_options")
 
-        zh_matches = _count_matches(bilingual["zh"], answer_cn) if bilingual else 0
-        en_matches = _count_matches(bilingual["en"], answer_en) if bilingual else 0
-        rules["single_correct"] = zh_matches == 1 and en_matches == 1
-        if not rules["single_correct"]:
-            failures.append("single_correct")
+            zh_matches = _count_matches(bilingual["zh"], answer_cn) if bilingual else 0
+            en_matches = _count_matches(bilingual["en"], answer_en) if bilingual else 0
+            rules["single_correct"] = zh_matches == 1 and en_matches == 1
+            if not rules["single_correct"]:
+                failures.append("single_correct")
 
         kp_id = int(q["knowledge_point_id"]) if q.get("knowledge_point_id") is not None else None
         rules["kp_assigned"] = kp_id is not None and (not allowed or kp_id in allowed)

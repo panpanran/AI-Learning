@@ -2,6 +2,15 @@ import axios from 'axios'
 
 const API = axios.create({ baseURL: import.meta.env.VITE_BACKEND_URL || 'http://localhost:4000' })
 
+/** FS-20261024-auth-session-ux: survives hard redirect to login */
+export const SESSION_EXPIRED_FLAG = 'maxai_session_expired'
+
+const PROTECTED_PREFIXES = ['/app', '/scores', '/history', '/results', '/feedback']
+
+function pathNeedsSessionRedirect(path: string) {
+    return PROTECTED_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`))
+}
+
 API.interceptors.response.use(
     (res) => res,
     (err) => {
@@ -12,7 +21,10 @@ API.interceptors.response.use(
                 localStorage.removeItem('user')
             } catch { /* ignore */ }
             const path = window.location.pathname || ''
-            if (path.startsWith('/app') || path.startsWith('/scores') || path.startsWith('/history') || path.startsWith('/results') || path.startsWith('/feedback')) {
+            if (pathNeedsSessionRedirect(path)) {
+                try {
+                    sessionStorage.setItem(SESSION_EXPIRED_FLAG, '1')
+                } catch { /* ignore */ }
                 window.location.replace('/')
             }
         }

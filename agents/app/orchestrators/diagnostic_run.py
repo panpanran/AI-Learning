@@ -5,11 +5,95 @@ from typing import Any
 
 from app.agents.generator import generate_mcq_batch
 from app.agents.planner import build_knowledge_point_ids_plan, plan_rationale
-from app.models import DiagnosticRunRequest, DiagnosticRunResponse
+from app.agents.question_type_plan import build_question_type_plan
+from app.models import DiagnosticRunRequest, DiagnosticRunResponse, QualityRunRequest
 from app.orchestrators.diagnostic import run_diagnostic_quality
-from app.models import QualityRunRequest
-from app.workers.dedupe import dedupe_questions, ensure_content_hash
-from app.workers.persist import fetch_hashes_in_db, fetch_kp_usage_counts, persist_question
+from app.workers.dedupe import (
+    compute_metadata_structural_key,
+    dedupe_questions,
+    ensure_content_hash,
+)
+from app.workers.persist import (
+    fetch_global_avoid_metadata,
+    fetch_hashes_in_db,
+    fetch_kp_usage_counts,
+    fetch_structural_keys_in_db,
+    persist_question,
+)
+
+
+def build_coverage_and_gen_plan(
+    kp_list: list[dict[str, Any]],
+    num: int,
+    ask_n: int,
+    *,
+    kp_usage_counts: dict[int, int] | None = None,
+) -> tuple[list[int], list[int]]:
+    """Return (coverage_plan of len num, gen_plan = coverage + extras).
+
+    Over-gen slots extend the same coverage plan; they are not a second
+    independent shuffle of length ask_n (FS-20261024 AC-1).
+    """
+    coverage = build_knowledge_point_ids_plan(kp_list, num, kp_usage_counts=kp_usage_counts)
+    extra_n = max(0, ask_n - num)
+    if extra_n <= 0:
+        return coverage, list(coverage)
+    extras = build_knowledge_point_ids_plan(kp_list, extra_n, kp_usage_counts=kp_usage_counts)
+    return coverage, list(coverage) + list(extras)
+
+
+def align_questions_to_plan(questions: list[dict[str, Any]], plan: list[int]) -> list[dict[str, Any]]:
+    """Force knowledge_point_id from plan slot index (Express GPT parity)."""
+    out: list[dict[str, Any]] = []
+    for i, q in enumerate(questions):
+        q2 = dict(q)
+        if i < len(plan) and plan[i] is not None:
+            q2["knowledge_point_id"] = int(plan[i])
+        out.append(q2)
+    return out
+
+
+def _generate_and_dedupe(
+    *,
+    request: DiagnosticRunRequest,
+    kp_list: list[dict[str, Any]],
+    gen_plan: list[int],
+    type_plan: list[str],
+    avoid_metadata: list[Any],
+    db_structural_keys: set[str],
+    existing_hashes: set[str],
+    existing_structural_keys: set[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    ask_n = len(gen_plan)
+    gen_result = generate_mcq_batch(
+        lang=request.lang,
+        num_questions=ask_n,
+        student_profile=request.student_profile,
+        knowledge_points=kp_list,
+        knowledge_point_ids_plan=gen_plan,
+        grade_guidance=request.grade_guidance,
+        retrieval_snippets=request.retrieval_snippets,
+        avoid_metadata=avoid_metadata,
+        feedback_context=request.feedback_context,
+        question_types_plan=type_plan,
+    )
+    raw_questions = [ensure_content_hash(q) for q in gen_result.get("questions", [])]
+    hashes = [q["content_options_hash"] for q in raw_questions if q.get("content_options_hash")]
+    db_hashes: set[str] = set()
+    if request.check_db_hashes and hashes:
+        try:
+            db_hashes = fetch_hashes_in_db(hashes)
+        except Exception:
+            db_hashes = set()
+
+    deduped = dedupe_questions(
+        raw_questions,
+        existing_hashes=existing_hashes,
+        db_hashes=db_hashes,
+        existing_structural_keys=existing_structural_keys,
+        db_structural_keys=db_structural_keys,
+    )
+    return deduped["accepted"], deduped.get("rejected", []), gen_result
 
 
 def run_diagnostic_run(request: DiagnosticRunRequest) -> DiagnosticRunResponse:
@@ -27,36 +111,106 @@ def run_diagnostic_run(request: DiagnosticRunRequest) -> DiagnosticRunResponse:
         except Exception:
             usage_counts = {}
 
-    plan = build_knowledge_point_ids_plan(kp_list, num, kp_usage_counts=usage_counts or None)
+    ask_n = num + 5
+    avoid_metadata: list[Any] = list(request.avoid_metadata or [])
+    db_structural_keys: set[str] = set()
+    if request.grade_id and request.subject_id:
+        try:
+            global_avoid = fetch_global_avoid_metadata(request.grade_id, request.subject_id, limit=20)
+            seen = {json_dumps_key(m) for m in avoid_metadata}
+            for m in global_avoid:
+                k = json_dumps_key(m)
+                if k in seen:
+                    continue
+                seen.add(k)
+                avoid_metadata.append(m)
+        except Exception:
+            pass
+        try:
+            db_structural_keys = fetch_structural_keys_in_db(request.grade_id, request.subject_id)
+        except Exception:
+            db_structural_keys = set()
+
+    if avoid_metadata:
+        ask_n = num + 10
+
+    plan, gen_plan = build_coverage_and_gen_plan(
+        kp_list, num, ask_n, kp_usage_counts=usage_counts or None
+    )
     rationale = plan_rationale(plan, kp_list)
 
-    ask_n = num + 5
-    gen_plan = build_knowledge_point_ids_plan(kp_list, ask_n, kp_usage_counts=usage_counts or None)
-    gen_result = generate_mcq_batch(
-        lang=request.lang,
-        num_questions=ask_n,
-        student_profile=request.student_profile,
-        knowledge_points=kp_list,
-        knowledge_point_ids_plan=gen_plan,
-        grade_guidance=request.grade_guidance,
-        retrieval_snippets=request.retrieval_snippets,
-        avoid_metadata=request.avoid_metadata,
-        feedback_context=request.feedback_context,
+    subject_code = (
+        request.subject_code
+        or str((request.meta or {}).get("subjectCode") or "")
+        or str((request.student_profile or {}).get("subject_code") or "")
     )
+    coverage_types = list(request.question_types_plan) if request.question_types_plan else build_question_type_plan(
+        num, subject_code
+    )
+    if len(coverage_types) < num:
+        coverage_types = coverage_types + ["mcq"] * (num - len(coverage_types))
+    coverage_types = coverage_types[:num]
+    extra_types = build_question_type_plan(ask_n - num, subject_code) if ask_n > num else []
+    gen_types = list(coverage_types) + list(extra_types)
+    if len(gen_types) < len(gen_plan):
+        gen_types = gen_types + ["mcq"] * (len(gen_plan) - len(gen_types))
+    gen_types = gen_types[: len(gen_plan)]
 
-    raw_questions = [ensure_content_hash(q) for q in gen_result.get("questions", [])]
-    hashes = [q["content_options_hash"] for q in raw_questions if q.get("content_options_hash")]
-    db_hashes: set[str] = set()
-    if request.check_db_hashes and hashes:
-        try:
-            db_hashes = fetch_hashes_in_db(hashes)
-        except Exception:
-            db_hashes = set()
+    accepted, rejected, gen_result = _generate_and_dedupe(
+        request=request,
+        kp_list=kp_list,
+        gen_plan=gen_plan,
+        type_plan=gen_types,
+        avoid_metadata=avoid_metadata,
+        db_structural_keys=db_structural_keys,
+        existing_hashes=set(),
+        existing_structural_keys=set(),
+    )
+    dedupe_rejected = len(rejected)
 
-    deduped = dedupe_questions(raw_questions, db_hashes=db_hashes)
-    questions = deduped["accepted"][:num]
-    if len(questions) < num:
-        questions = raw_questions[:num]
+    # One regenerate pass for remaining coverage slots (FS-20261024 AC-3).
+    if len(accepted) < num and plan:
+        need = num - len(accepted)
+        remaining_plan = plan[len(accepted) :]
+        regen_plan = remaining_plan + remaining_plan[: max(0, min(5, need))]
+        if not regen_plan:
+            regen_plan = remaining_plan
+        existing_hashes = {
+            q["content_options_hash"] for q in accepted if q.get("content_options_hash")
+        }
+        existing_struct: set[str] = set()
+        for q in accepted:
+            sk = compute_metadata_structural_key(q.get("metadata"))
+            if sk:
+                existing_struct.add(sk)
+
+        regen_types = coverage_types[len(accepted) : len(accepted) + len(regen_plan)]
+        if len(regen_types) < len(regen_plan):
+            regen_types = regen_types + ["mcq"] * (len(regen_plan) - len(regen_types))
+        more_accepted, more_rejected, regen_result = _generate_and_dedupe(
+            request=request,
+            kp_list=kp_list,
+            gen_plan=regen_plan,
+            type_plan=regen_types,
+            avoid_metadata=avoid_metadata,
+            db_structural_keys=db_structural_keys,
+            existing_hashes=existing_hashes,
+            existing_structural_keys=existing_struct,
+        )
+        accepted = accepted + more_accepted
+        dedupe_rejected += len(more_rejected)
+        if not gen_result.get("lesson") and regen_result.get("lesson"):
+            gen_result = {**gen_result, "lesson": regen_result.get("lesson")}
+
+    questions = accepted[:num]
+    # Do NOT fall back to raw_questions — that re-introduces near-duplicates.
+    questions = align_questions_to_plan(questions, plan)
+    for i, q in enumerate(questions):
+        t = coverage_types[i] if i < len(coverage_types) else "mcq"
+        q["type"] = t
+        q["question_type"] = t
+        if t == "grid_in":
+            q["options"] = None
 
     quality = run_diagnostic_quality(
         QualityRunRequest(
@@ -71,9 +225,16 @@ def run_diagnostic_run(request: DiagnosticRunRequest) -> DiagnosticRunResponse:
         )
     )
 
-    final_questions = quality.questions or questions
+    final_questions = align_questions_to_plan(quality.questions or questions, plan)
+    for i, q in enumerate(final_questions):
+        t = coverage_types[i] if i < len(coverage_types) else str(q.get("type") or "mcq")
+        q["type"] = t
+        q["question_type"] = t
+        if t == "grid_in":
+            q["options"] = None
     persisted_ids: list[int | None] = []
     if request.persist and request.grade_id and request.subject_id:
+        updated: list[dict[str, Any]] = []
         for q in final_questions:
             try:
                 q2 = ensure_content_hash(dict(q))
@@ -81,8 +242,11 @@ def run_diagnostic_run(request: DiagnosticRunRequest) -> DiagnosticRunResponse:
                 persisted_ids.append(pid)
                 if pid is not None:
                     q2["id"] = pid
+                updated.append(q2)
             except Exception:
                 persisted_ids.append(None)
+                updated.append(dict(q))
+        final_questions = updated
 
     lesson = gen_result.get("lesson") or {}
     return DiagnosticRunResponse(
@@ -96,6 +260,15 @@ def run_diagnostic_run(request: DiagnosticRunRequest) -> DiagnosticRunResponse:
         quality_batch=quality.batch,
         quality_rows=quality.rows,
         refine_rounds=quality.refine_rounds,
-        dedupe_rejected=len(deduped.get("rejected", [])),
+        dedupe_rejected=dedupe_rejected,
         persisted_ids=persisted_ids if request.persist else [],
     )
+
+
+def json_dumps_key(m: Any) -> str:
+    import json
+
+    try:
+        return json.dumps(m, sort_keys=True, ensure_ascii=False, default=str)
+    except Exception:
+        return str(m)

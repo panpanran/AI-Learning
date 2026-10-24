@@ -103,10 +103,12 @@ async function runAgentsDiagnosticRun({
     studentUserIds,
     gradeId,
     subjectId,
+    subjectCode,
     gradeGuidance,
     feedbackContext,
     avoidMetadata,
     persist,
+    questionTypesPlan,
 }) {
     if (!isAgentsDiagnosticRunEnabled()) return null;
 
@@ -118,10 +120,12 @@ async function runAgentsDiagnosticRun({
         student_user_ids: studentUserIds || [],
         grade_id: gradeId,
         subject_id: subjectId,
+        subject_code: subjectCode || '',
         grade_guidance: gradeGuidance || '',
         feedback_context: normalizeFeedbackContext(feedbackContext),
         avoid_metadata: avoidMetadata || [],
         retrieval_snippets: [],
+        question_types_plan: Array.isArray(questionTypesPlan) ? questionTypesPlan : [],
         use_db_planner: Boolean(gradeId && subjectId),
         check_db_hashes: Boolean(gradeId && subjectId),
         persist: Boolean(persist),
@@ -131,6 +135,7 @@ async function runAgentsDiagnosticRun({
             userId: studentProfile && studentProfile.id,
             gradeId,
             subjectId,
+            subjectCode: subjectCode || '',
         },
     }, Number(process.env.AGENTS_DIAGNOSTIC_TIMEOUT_MS) || 600000);
 

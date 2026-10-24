@@ -49,22 +49,32 @@ function countMatchingOptions(options, answer) {
 
 function checkSchemaValid(q) {
     const failures = [];
-    const qType = normalizeText(q.type || 'mcq');
-    if (qType !== 'mcq') failures.push('type must be mcq');
+    const qType = normalizeText(q.type || 'mcq').toLowerCase();
+    if (qType !== 'mcq' && qType !== 'grid_in') failures.push('type must be mcq or grid_in');
 
-    const bilingual = extractBilingualOptions(q.options);
-    if (!bilingual) {
-        failures.push('options missing or invalid bilingual shape');
+    let bilingual = null;
+    if (qType === 'grid_in') {
+        const maybe = extractBilingualOptions(q.options);
+        const hasChoices = Boolean(
+            maybe
+            && ((maybe.zh || []).filter(Boolean).length || (maybe.en || []).filter(Boolean).length)
+        );
+        if (hasChoices) failures.push('grid_in must not have choices');
     } else {
-        if (bilingual.zh.length !== 4) failures.push('options.zh must have 4 items');
-        if (bilingual.en.length !== 4) failures.push('options.en must have 4 items');
+        bilingual = extractBilingualOptions(q.options);
+        if (!bilingual) {
+            failures.push('options missing or invalid bilingual shape');
+        } else {
+            if (bilingual.zh.length !== 4) failures.push('options.zh must have 4 items');
+            if (bilingual.en.length !== 4) failures.push('options.en must have 4 items');
+        }
     }
 
     for (const field of ['content_cn', 'content_en', 'answer_cn', 'answer_en', 'explanation_cn', 'explanation_en']) {
         if (!normalizeText(q[field])) failures.push(`${field} is required`);
     }
 
-    return { pass: failures.length === 0, details: failures, bilingual };
+    return { pass: failures.length === 0, details: failures, bilingual, qType };
 }
 
 function isDiagnosticRulesEnabled() {
@@ -97,23 +107,32 @@ function runDiagnosticRules(questions, kpList, options = {}) {
         rules.schema_valid = schema.pass;
         if (!schema.pass) failures.push('schema_valid');
 
+        const qType = schema.qType || normalizeText(q.type || 'mcq').toLowerCase();
         const bilingual = schema.bilingual || extractBilingualOptions(q.options);
         const answerCn = normalizeText(q.answer_cn);
         const answerEn = normalizeText(q.answer_en);
 
-        rules.answer_in_options = Boolean(
-            bilingual
-            && answerCn
-            && answerEn
-            && bilingual.zh.some((opt) => normalizeText(opt) === answerCn)
-            && bilingual.en.some((opt) => normalizeText(opt) === answerEn)
-        );
-        if (!rules.answer_in_options) failures.push('answer_in_options');
+        if (qType === 'grid_in') {
+            // Deterministic fill — answers need not appear in options
+            rules.answer_in_options = Boolean(answerCn && answerEn);
+            rules.single_correct = Boolean(answerCn && answerEn);
+            if (!rules.answer_in_options) failures.push('answer_in_options');
+            if (!rules.single_correct) failures.push('single_correct');
+        } else {
+            rules.answer_in_options = Boolean(
+                bilingual
+                && answerCn
+                && answerEn
+                && bilingual.zh.some((opt) => normalizeText(opt) === answerCn)
+                && bilingual.en.some((opt) => normalizeText(opt) === answerEn)
+            );
+            if (!rules.answer_in_options) failures.push('answer_in_options');
 
-        const zhMatches = bilingual ? countMatchingOptions(bilingual.zh, answerCn) : 0;
-        const enMatches = bilingual ? countMatchingOptions(bilingual.en, answerEn) : 0;
-        rules.single_correct = zhMatches === 1 && enMatches === 1;
-        if (!rules.single_correct) failures.push('single_correct');
+            const zhMatches = bilingual ? countMatchingOptions(bilingual.zh, answerCn) : 0;
+            const enMatches = bilingual ? countMatchingOptions(bilingual.en, answerEn) : 0;
+            rules.single_correct = zhMatches === 1 && enMatches === 1;
+            if (!rules.single_correct) failures.push('single_correct');
+        }
 
         const kpId = q.knowledge_point_id != null ? Number(q.knowledge_point_id) : null;
         rules.kp_assigned = Number.isInteger(kpId)

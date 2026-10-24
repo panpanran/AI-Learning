@@ -465,6 +465,8 @@ const {
 } = require('./lib/feedbackStore');
 const { queueUserFeedbackTriage, decideUserFeedback, listUserFeedback, triageUserFeedbackById, triageUserFeedbackBatch, canRetireQuestions, retireQuestionForFeedback, unretireQuestionForFeedback } = require('./lib/userFeedbackTriage');
 const { registerDiagnosticRoutes, reportDiagnosticQuality } = require('./routes/diagnostic');
+const { gridInAnswersEqual, isGridInType } = require('./lib/gridInAnswer');
+const { buildQuestionTypePlan } = require('./lib/questionTypePlan');
 
 // Postgres support (optional).
 const { Pool } = require('pg');
@@ -763,6 +765,8 @@ async function ensureTables() {
         try { await pool.query('ALTER TABLE questions ADD COLUMN IF NOT EXISTS content_options_hash TEXT'); } catch (e) { }
         try { await pool.query('ALTER TABLE questions ADD COLUMN IF NOT EXISTS metadata JSONB'); } catch (e) { }
         try { await pool.query('ALTER TABLE questions ADD COLUMN IF NOT EXISTS embedding DOUBLE PRECISION[]'); } catch (e) { }
+        // FS-20261024-math-grid-in: mcq | grid_in
+        try { await pool.query(`ALTER TABLE questions ADD COLUMN IF NOT EXISTS question_type TEXT NOT NULL DEFAULT 'mcq'`); } catch (e) { }
         // Track question creation time (generation/import time). Existing rows will be backfilled.
         try { await pool.query('ALTER TABLE questions ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP'); } catch (e) { }
         try { await pool.query('UPDATE questions SET created_at = COALESCE(created_at, CURRENT_TIMESTAMP)'); } catch (e) { }
@@ -1196,8 +1200,14 @@ function getSimilarityThreshold(specificEnvVarName, defaultValue) {
     return defaultValue;
 }
 
-function computeQuestionContentOptionsHash(content_en, options) {
+function computeQuestionContentOptionsHash(content_en, options, questionType, answer_en) {
     const p = (content_en ?? '').toString().trim();
+    const qType = String(questionType || 'mcq').toLowerCase();
+    if (qType === 'grid_in') {
+        const a = (answer_en ?? '').toString().trim();
+        const payload = JSON.stringify({ content_en: p, answer_en: a, type: 'grid_in' });
+        return crypto.createHash('sha256').update(payload, 'utf8').digest('hex');
+    }
     const o = normalizeOptions(options) || [];
     const payload = JSON.stringify({ content_en: p, options: o });
     return crypto.createHash('sha256').update(payload, 'utf8').digest('hex');
@@ -1226,10 +1236,16 @@ function ensureContentOptionsHash(question) {
     if (!question || typeof question !== 'object') return question;
     if (question.content_options_hash) return question;
     try {
+        const qType = String(question.type || question.question_type || 'mcq').toLowerCase();
         const opt = question.options_bilingual || question.optionsBilingual || question.options;
         const bilingual = extractBilingualOptions(opt);
         const optionsEn = bilingual ? bilingual.en : (Array.isArray(opt) ? opt : (opt && Array.isArray(opt.en) ? opt.en : []));
-        question.content_options_hash = computeQuestionContentOptionsHash(question.content_en, optionsEn);
+        question.content_options_hash = computeQuestionContentOptionsHash(
+            question.content_en,
+            optionsEn,
+            qType,
+            question.answer_en
+        );
     } catch {
         // best-effort
     }
@@ -1842,21 +1858,29 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
         const bilingualOptions = extractBilingualOptions(parsedOptions) || { zh: [], en: [] };
         const contentCn = row.content_cn != null ? String(row.content_cn) : '';
         const contentEn = row.content_en != null ? String(row.content_en) : '';
+        const rowType = String(row.question_type || 'mcq').toLowerCase() === 'grid_in' ? 'grid_in' : 'mcq';
         const contentOptionsHash = row.content_options_hash
             ? String(row.content_options_hash)
-            : computeQuestionContentOptionsHash(contentEn, bilingualOptions.en);
+            : computeQuestionContentOptionsHash(
+                contentEn,
+                bilingualOptions && bilingualOptions.en,
+                rowType,
+                row.answer_en
+            );
 
         let kpId = kpFilterId != null ? kpFilterId : (row.knowledge_point_id != null ? Number(row.knowledge_point_id) : null);
         if (!Number.isInteger(kpId) || (allowedSet.size && !allowedSet.has(kpId))) {
             kpId = knowledgePointsForPrompt[0] ? Number(knowledgePointsForPrompt[0].id) : null;
         }
 
+        const qType = rowType;
         return {
             id: row.id != null ? Number(row.id) : null,
-            type: 'mcq',
+            type: qType,
+            question_type: qType,
             content_cn: contentCn,
             content_en: contentEn,
-            options: bilingualOptions,
+            options: qType === 'grid_in' ? null : bilingualOptions,
             content_options_hash: contentOptionsHash,
             answer_cn: row.answer_cn != null ? String(row.answer_cn) : '',
             answer_en: row.answer_en != null ? String(row.answer_en) : '',
@@ -1871,7 +1895,7 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
         if (!lim) return [];
         const params = [studentUserIds, Number(gradeId), Number(subjectId)];
         let sql =
-            `SELECT id, content_cn, content_en, options, content_options_hash, answer_cn, answer_en, explanation_cn, explanation_en, knowledge_point_id
+            `SELECT id, content_cn, content_en, options, content_options_hash, answer_cn, answer_en, explanation_cn, explanation_en, knowledge_point_id, question_type
              FROM questions q
              WHERE 1=1
                AND q.grade_id = $2
@@ -2034,12 +2058,14 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
     const gradeLevel = (student_profile && student_profile.grade_level != null) ? Number(student_profile.grade_level) : null;
     const gradeCode = (student_profile && student_profile.grade_code != null) ? String(student_profile.grade_code) : null;
     const subjectCode = (student_profile && student_profile.subject_code != null) ? String(student_profile.subject_code) : null;
+    const question_types_plan = buildQuestionTypePlan(askN, subjectCode);
     const userMessage = applyTemplateAll(userTpl, {
         student_profile: JSON.stringify(student_profile),
         num_questions: String(askN),
         retrieval_snippets: JSON.stringify(retrieval_snippets),
         knowledge_points: JSON.stringify(knowledgePointsForPrompt),
         knowledge_point_ids_plan: JSON.stringify(knowledge_point_ids_plan),
+        question_types_plan: JSON.stringify(question_types_plan),
         avoid_metadata: JSON.stringify(avoidMetadataObjects.slice(0, 25)),
         grade_guidance: getGradeGuidance({ useLang, studentProfile: student_profile, gradeLevel, gradeCode, subjectCode }),
         feedback_context: await loadFeedbackContextForPrompt(pool, {
@@ -2075,17 +2101,31 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
     }
     progress('validating', 62, 'Validating generated questions');
 
-    // Map bilingual fields and options
+    // Map bilingual fields and options (mcq) or numeric answers (grid_in)
     const existingHashes = new Set(questionsOut.map(q => q.content_options_hash).filter(Boolean));
     const candidates = [];
-    for (const q of gen.questions) {
+    for (let qi = 0; qi < gen.questions.length; qi++) {
+        const q = gen.questions[qi];
         if (!q || (!q.content_en && !q.content_cn)) continue;
+        const plannedType = (question_types_plan[qi] || String(q.type || 'mcq').toLowerCase()) === 'grid_in'
+            ? 'grid_in'
+            : 'mcq';
+        if (plannedType === 'grid_in') {
+            const answerEn = (q.answer_en || '').toString().trim();
+            const answerCn = (q.answer_cn || '').toString().trim();
+            if (!answerEn || !answerCn) continue;
+            const h = computeQuestionContentOptionsHash(q.content_en, [], 'grid_in', answerEn);
+            if (existingHashes.has(h)) continue;
+            existingHashes.add(h);
+            candidates.push({ ...q, __type: 'grid_in', __opt: null, content_options_hash: h });
+            continue;
+        }
         const opt = extractBilingualOptions(q.options);
         if (!opt) continue;
-        const h = computeQuestionContentOptionsHash(q.content_en, opt.en);
+        const h = computeQuestionContentOptionsHash(q.content_en, opt.en, 'mcq', q.answer_en);
         if (existingHashes.has(h)) continue;
         existingHashes.add(h);
-        candidates.push({ ...q, __opt: opt, content_options_hash: h });
+        candidates.push({ ...q, __type: 'mcq', __opt: opt, content_options_hash: h });
     }
 
     // Filter out candidates already in DB by content_options_hash (batch)
@@ -2112,12 +2152,6 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
         dbStructuralKeysEarly = new Set();
     }
     for (const c of candidates) {
-        const opt = c.__opt || extractBilingualOptions(c.options);
-        if (!opt) continue;
-        const optsEn = normalizeOptions(opt.en);
-        const optsZh = normalizeOptions(opt.zh);
-        if (!optsEn || optsEn.length !== 4 || !optsZh || optsZh.length !== 4) continue;
-        if (!optsEn.includes((c.answer_en || '').toString().trim()) || !optsZh.includes((c.answer_cn || '').toString().trim())) continue;
         if (typeof c.answer_en !== 'string' || typeof c.answer_cn !== 'string') continue;
         if (inDb.has(c.content_options_hash)) continue;
 
@@ -2126,8 +2160,34 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
         if (sk && (batchStructuralKeys.has(sk) || dbStructuralKeysEarly.has(sk))) continue;
         if (sk) batchStructuralKeys.add(sk);
 
+        if (c.__type === 'grid_in') {
+            accepted.push({
+                type: 'grid_in',
+                question_type: 'grid_in',
+                content_cn: c.content_cn,
+                content_en: c.content_en,
+                options: null,
+                content_options_hash: c.content_options_hash,
+                metadata: meta,
+                answer_cn: c.answer_cn,
+                answer_en: c.answer_en,
+                explanation_cn: c.explanation_cn,
+                explanation_en: c.explanation_en,
+                knowledge_point_id: c.knowledge_point_id,
+            });
+            continue;
+        }
+
+        const opt = c.__opt || extractBilingualOptions(c.options);
+        if (!opt) continue;
+        const optsEn = normalizeOptions(opt.en);
+        const optsZh = normalizeOptions(opt.zh);
+        if (!optsEn || optsEn.length !== 4 || !optsZh || optsZh.length !== 4) continue;
+        if (!optsEn.includes((c.answer_en || '').toString().trim()) || !optsZh.includes((c.answer_cn || '').toString().trim())) continue;
+
         accepted.push({
             type: 'mcq',
+            question_type: 'mcq',
             content_cn: c.content_cn,
             content_en: c.content_en,
             options: { zh: optsZh, en: optsEn },
@@ -2147,18 +2207,20 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
         const planned = knowledge_point_ids_plan[idx];
         if (Number.isInteger(planned) && (!allowedSet.size || allowedSet.has(planned))) {
             q.knowledge_point_id = planned;
-            return;
-        }
-        if (Number.isInteger(kpFilterId)) {
+        } else if (Number.isInteger(kpFilterId)) {
             q.knowledge_point_id = kpFilterId;
-            return;
+        } else {
+            const kpId = Number(q.knowledge_point_id);
+            if (Number.isInteger(kpId) && (!allowedSet.size || allowedSet.has(kpId))) {
+                q.knowledge_point_id = kpId;
+            } else {
+                q.knowledge_point_id = fallbackKpId;
+            }
         }
-        const kpId = Number(q.knowledge_point_id);
-        if (Number.isInteger(kpId) && (!allowedSet.size || allowedSet.has(kpId))) {
-            q.knowledge_point_id = kpId;
-            return;
-        }
-        q.knowledge_point_id = fallbackKpId;
+        const plannedType = question_types_plan[idx] || q.type || 'mcq';
+        q.type = plannedType;
+        q.question_type = plannedType;
+        if (plannedType === 'grid_in') q.options = null;
     });
 
     // Rank candidates by distance to avoidMetadataObjects (farthest first).
@@ -3211,8 +3273,8 @@ app.post('/api/generate/diagnostic__legacy', async (req, res) => {
                     try {
                         // Upsert by content_options_hash; let SERIAL id auto-generate.
                         const ins = await pool.query(
-                            `INSERT INTO questions(content_cn, content_en, options, content_options_hash, metadata, embedding, answer_cn, answer_en, explanation_cn, explanation_en, knowledge_point_id, grade_id, subject_id)
-                         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+                            `INSERT INTO questions(content_cn, content_en, options, content_options_hash, metadata, embedding, answer_cn, answer_en, explanation_cn, explanation_en, knowledge_point_id, grade_id, subject_id, question_type)
+                         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
                          ON CONFLICT (content_options_hash) DO UPDATE
                          SET content_cn = EXCLUDED.content_cn,
                              content_en = EXCLUDED.content_en,
@@ -3225,13 +3287,14 @@ app.post('/api/generate/diagnostic__legacy', async (req, res) => {
                              explanation_en = EXCLUDED.explanation_en,
                              knowledge_point_id = EXCLUDED.knowledge_point_id,
                              grade_id = EXCLUDED.grade_id,
-                             subject_id = EXCLUDED.subject_id
+                             subject_id = EXCLUDED.subject_id,
+                             question_type = EXCLUDED.question_type
                          WHERE questions.retired_at IS NULL
                          RETURNING id`,
                             [
                                 q.content_cn,
                                 q.content_en,
-                                JSON.stringify(q.options),
+                                q.options == null ? null : JSON.stringify(q.options),
                                 q.content_options_hash,
                                 q.metadata ? JSON.stringify(q.metadata) : null,
                                 Array.isArray(q.embedding) ? q.embedding : null,
@@ -3241,7 +3304,8 @@ app.post('/api/generate/diagnostic__legacy', async (req, res) => {
                                 q.explanation_en,
                                 q.knowledge_point_id || null,
                                 useGradeId,
-                                useSubjectId
+                                useSubjectId,
+                                String(q.type || q.question_type || 'mcq').toLowerCase() === 'grid_in' ? 'grid_in' : 'mcq',
                             ]
                         );
                         insertedId = ins.rows[0] ? Number(ins.rows[0].id) : null;
@@ -3618,8 +3682,8 @@ app.post('/api/generate/practice', async (req, res) => {
             let insertedId = null;
             try {
                 const ins = await pool.query(
-                    `INSERT INTO questions(content_cn, content_en, options, content_options_hash, metadata, embedding, answer_cn, answer_en, explanation_cn, explanation_en, knowledge_point_id, grade_id, subject_id)
-                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+                    `INSERT INTO questions(content_cn, content_en, options, content_options_hash, metadata, embedding, answer_cn, answer_en, explanation_cn, explanation_en, knowledge_point_id, grade_id, subject_id, question_type)
+                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
                      ON CONFLICT (content_options_hash) DO UPDATE
                      SET content_cn = EXCLUDED.content_cn,
                          content_en = EXCLUDED.content_en,
@@ -3632,13 +3696,14 @@ app.post('/api/generate/practice', async (req, res) => {
                          explanation_en = EXCLUDED.explanation_en,
                          knowledge_point_id = EXCLUDED.knowledge_point_id,
                          grade_id = EXCLUDED.grade_id,
-                         subject_id = EXCLUDED.subject_id
+                         subject_id = EXCLUDED.subject_id,
+                         question_type = EXCLUDED.question_type
                          WHERE questions.retired_at IS NULL
                      RETURNING id`,
                     [
                         q.content_cn,
                         q.content_en,
-                        JSON.stringify(q.options),
+                        q.options == null ? null : JSON.stringify(q.options),
                         q.content_options_hash,
                         q.metadata ? JSON.stringify(q.metadata) : null,
                         Array.isArray(q.embedding) ? q.embedding : null,
@@ -3648,7 +3713,8 @@ app.post('/api/generate/practice', async (req, res) => {
                         q.explanation_en,
                         kpId,
                         useGradeId,
-                        useSubjectId
+                        useSubjectId,
+                        String(q.type || q.question_type || 'mcq').toLowerCase() === 'grid_in' ? 'grid_in' : 'mcq',
                     ]
                 );
                 insertedId = ins.rows[0] ? Number(ins.rows[0].id) : null;
@@ -3799,7 +3865,7 @@ app.post('/api/submit/diagnostic', async (req, res) => {
             try {
                 const r = await pool.query(
                     `SELECT id, grade_id, subject_id, content_cn, content_en, options, content_options_hash,
-                            metadata, answer_cn, answer_en, explanation_cn, explanation_en, knowledge_point_id, created_at
+                            metadata, answer_cn, answer_en, explanation_cn, explanation_en, knowledge_point_id, created_at, question_type
                      FROM questions
                      WHERE id = ANY($1::int[])`,
                     [uniqueIds]
@@ -3808,6 +3874,7 @@ app.post('/api/submit/diagnostic', async (req, res) => {
                     id: row.id != null ? Number(row.id) : null,
                     grade_id: row.grade_id != null ? Number(row.grade_id) : null,
                     subject_id: row.subject_id != null ? Number(row.subject_id) : null,
+                    type: String(row.question_type || 'mcq').toLowerCase() === 'grid_in' ? 'grid_in' : 'mcq',
                     content_cn: row.content_cn != null ? String(row.content_cn) : '',
                     content_en: row.content_en != null ? String(row.content_en) : '',
                     content_options_hash: row.content_options_hash != null ? String(row.content_options_hash) : null,
@@ -3857,9 +3924,12 @@ app.post('/api/submit/diagnostic', async (req, res) => {
             }
             const correctAnswer = (useLang === 'zh' ? (q.answer_cn || q.answer || '') : (q.answer_en || q.answer || '')).toString().trim();
             const given = (a.answer || '').toString().trim();
-            const correct = correctAnswer.toLowerCase() === given.toLowerCase();
+            const qType = q.type || q.question_type || 'mcq';
+            const correct = isGridInType(qType)
+                ? gridInAnswersEqual(given, correctAnswer)
+                : correctAnswer.toLowerCase() === given.toLowerCase();
             const createdAt = new Date().toISOString();
-            submitDiagnosticLog('answer:', { questionId: q.id, given, correctAnswer, correct });
+            submitDiagnosticLog('answer:', { questionId: q.id, type: qType, given, correctAnswer, correct });
 
             if (useDb) {
                 try {

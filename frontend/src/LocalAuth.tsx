@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import API from './api';
+import API, { SESSION_EXPIRED_FLAG } from './api';
+import Notification from './Notification';
 
 type Mode = 'login' | 'register';
 
@@ -13,6 +14,16 @@ export default function LocalAuth() {
     const [password, setPassword] = useState('');
     const [password2, setPassword2] = useState('');
     const [error, setError] = useState('');
+    const [sessionExpired, setSessionExpired] = useState(false);
+
+    useEffect(() => {
+        try {
+            if (sessionStorage.getItem(SESSION_EXPIRED_FLAG) === '1') {
+                sessionStorage.removeItem(SESSION_EXPIRED_FLAG);
+                setSessionExpired(true);
+            }
+        } catch { /* ignore */ }
+    }, []);
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -69,6 +80,12 @@ export default function LocalAuth() {
                 <button type="button" className="btn" onClick={() => i18n.changeLanguage('en')}>EN</button>
             </div>
             <h2 style={{ textAlign: 'center', marginBottom: 32, fontWeight: 700, fontSize: 32, letterSpacing: 1 }}>Max AI Learning</h2>
+            <Notification
+                show={sessionExpired}
+                message={t('session_expired')}
+                type="warning"
+                onClose={() => setSessionExpired(false)}
+            />
             <div style={{ display: 'flex', justifyContent: 'center', gap: 16, marginBottom: 32 }}>
                 <button type="button" className={`btn primary large${mode === 'login' ? ' active' : ''}`} style={{ width: 120 }} onClick={() => setMode('login')}>{t('login')}</button>
                 <button type="button" className={`btn primary large${mode === 'register' ? ' active' : ''}`} style={{ width: 120, background: 'linear-gradient(90deg,#06b6d4,#2563eb)' }} onClick={() => setMode('register')}>{t('register')}</button>

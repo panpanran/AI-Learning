@@ -9,6 +9,7 @@ const { queueDiagnosticLangWatchEvaluations } = require('../lib/langwatchReporte
 const { loadFeedbackContextForPrompt } = require('../lib/feedbackStore');
 const { buildKnowledgePointIdsPlan } = require('../lib/knowledgePointPlanner');
 const { isAgentsDiagnosticRunEnabled, runAgentsDiagnosticRun } = require('../lib/agentClient');
+const { buildQuestionTypePlan } = require('../lib/questionTypePlan');
 
 /**
  * Append Ragas-compatible evaluation records to ragas/buffer.jsonl (non-blocking).
@@ -303,59 +304,79 @@ function registerDiagnosticRoutes({ app, deps }) {
             });
 
             const knowledgePointIdsPlanForNumQuestions = await buildPlan(knowledgePointsForPrompt, numQuestions);
+            const questionTypesPlan = buildQuestionTypePlan(numQuestions, subjectCode);
             setProgress('planning', 16, 'Planning knowledge point coverage');
 
-            diagLog('[diagnostic] branch selection, useDb:', useDb);
-            if (!useDb) {
-                diagLog('[diagnostic] in-memory mode');
+            const student_profile = {
+                id: user.id,
+                grade: gradeDisplayName,
+                subject: subjectDisplayName,
+                lang: useLang,
+                grade_code: gradeCode,
+                grade_level: gradeLevel,
+                subject_code: subjectCode,
+                grade_subject_notes: gradeSubjectNotes,
+            };
+            const gradeGuidance = getGradeGuidance({ useLang, studentProfile: student_profile, gradeLevel, gradeCode, subjectCode });
+            const feedbackContext = await loadFeedbackContextForPrompt(pool, {
+                gradeId: useGradeId,
+                subjectId: useSubjectId,
+                knowledgePointIds: knowledgePointIdsPlanForNumQuestions,
+                lang: useLang,
+            });
 
-                const student_profile = {
-                    id: user.id,
-                    grade: gradeDisplayName,
-                    subject: subjectDisplayName,
-                    lang: useLang,
-                    grade_code: gradeCode,
-                    grade_level: gradeLevel,
-                    subject_code: subjectCode,
-                    grade_subject_notes: gradeSubjectNotes,
-                };
-
-                const gradeGuidance = getGradeGuidance({ useLang, studentProfile: student_profile, gradeLevel, gradeCode, subjectCode });
-                const feedbackContext = await loadFeedbackContextForPrompt(pool, {
-                    gradeId: useGradeId,
-                    subjectId: useSubjectId,
-                    knowledgePointIds: knowledgePointIdsPlanForNumQuestions,
-                    lang: useLang,
-                });
-
-                if (isAgentsDiagnosticRunEnabled()) {
-                    try {
-                        setProgress('generating', 40, 'AI agents are generating questions');
-                        const agentsResult = await runAgentsDiagnosticRun({
-                            numQuestions,
-                            kpList: knowledgePointsForPrompt,
-                            lang: useLang,
-                            studentProfile: student_profile,
-                            studentUserIds,
+            // FS-20261024: agents gen for both in-memory and Neon (useDb) when flag on.
+            if (isAgentsDiagnosticRunEnabled()) {
+                try {
+                    setProgress('generating', 40, 'AI agents are generating questions');
+                    const agentsResult = await runAgentsDiagnosticRun({
+                        numQuestions,
+                        kpList: knowledgePointsForPrompt,
+                        lang: useLang,
+                        studentProfile: student_profile,
+                        studentUserIds,
+                        gradeId: useGradeId,
+                        subjectId: useSubjectId,
+                        subjectCode,
+                        gradeGuidance,
+                        feedbackContext,
+                        avoidMetadata: [],
+                        persist: Boolean(useDb),
+                        questionTypesPlan,
+                    });
+                    if (agentsResult && Array.isArray(agentsResult.questions) && agentsResult.questions.length) {
+                        const planFromAgents = Array.isArray(agentsResult.knowledge_point_ids_plan)
+                            ? agentsResult.knowledge_point_ids_plan
+                            : knowledgePointIdsPlanForNumQuestions;
+                        const fallbackKpId = knowledgePointsForPrompt[0] ? Number(knowledgePointsForPrompt[0].id) : 1;
+                        const genQuestions = agentsResult.questions.map((q, idx) => {
+                            const out = q && typeof q === 'object' ? { ...q } : {};
+                            const planned = planFromAgents[idx];
+                            if (Number.isInteger(planned) && (!allowedKnowledgePointIds.size || allowedKnowledgePointIds.has(planned))) {
+                                out.knowledge_point_id = planned;
+                            } else {
+                                const kpId = Number(out.knowledge_point_id);
+                                if (!Number.isInteger(kpId) || (allowedKnowledgePointIds.size && !allowedKnowledgePointIds.has(kpId))) {
+                                    out.knowledge_point_id = fallbackKpId;
+                                }
+                            }
+                            const plannedType = questionTypesPlan[idx] || 'mcq';
+                            out.type = plannedType;
+                            out.question_type = plannedType;
+                            if (plannedType === 'grid_in') out.options = null;
+                            return out;
+                        });
+                        setProgress('evaluating', 94, 'Scheduling quality evaluation');
+                        reportDiagnosticQuality(genQuestions, knowledgePointsForPrompt, useLang, {
+                            userId: user.id,
                             gradeId: useGradeId,
                             subjectId: useSubjectId,
+                            knowledgePointIdsPlan: planFromAgents,
                             gradeGuidance,
-                            feedbackContext,
-                            avoidMetadata: [],
-                            persist: false,
-                        });
-                        if (agentsResult && Array.isArray(agentsResult.questions) && agentsResult.questions.length) {
-                            const genQuestions = agentsResult.questions;
-                            setProgress('evaluating', 94, 'Scheduling quality evaluation');
-                            reportDiagnosticQuality(genQuestions, knowledgePointsForPrompt, useLang, {
-                                userId: user.id,
-                                gradeId: useGradeId,
-                                subjectId: useSubjectId,
-                                knowledgePointIdsPlan: agentsResult.knowledge_point_ids_plan || knowledgePointIdsPlanForNumQuestions,
-                                gradeGuidance,
-                            }, pool);
-                            const lessonFromAgents = agentsResult.lesson || {};
-                            setProgress('completed', 100, 'Questions are ready');
+                        }, pool);
+                        const lessonFromAgents = agentsResult.lesson || {};
+                        setProgress('completed', 100, 'Questions are ready');
+                        if (useDb) {
                             return res.json({
                                 generated: true,
                                 source: 'agents-service',
@@ -368,13 +389,51 @@ function registerDiagnosticRoutes({ app, deps }) {
                                     explanation_en: lessonBilingual.explanation_en,
                                     images: lessonFromAgents.images || [],
                                 },
-                                questions: genQuestions,
+                                questions: genQuestions.map(q => ({
+                                    id: q.id != null ? Number(q.id) : null,
+                                    type: q.type,
+                                    content_cn: q.content_cn,
+                                    content_en: q.content_en,
+                                    options_bilingual: q.options,
+                                    answer_cn: q.answer_cn,
+                                    answer_en: q.answer_en,
+                                    explanation_cn: q.explanation_cn,
+                                    explanation_en: q.explanation_en,
+                                    metadata: q.metadata || null,
+                                    content: useLang === 'zh' ? q.content_cn : q.content_en,
+                                    options: q.options ? (useLang === 'zh' ? q.options.zh : q.options.en) : [],
+                                    answer: useLang === 'zh' ? q.answer_cn : q.answer_en,
+                                    explanation: useLang === 'zh' ? q.explanation_cn : q.explanation_en,
+                                    knowledge_point_id: q.knowledge_point_id,
+                                })),
                             });
                         }
-                    } catch (e) {
-                        diagLog('[diagnostic] agents run failed, falling back to Express GPT:', e && e.message ? e.message : e);
+                        return res.json({
+                            generated: true,
+                            source: 'agents-service',
+                            lesson: {
+                                title: useLang === 'zh' ? lessonBilingual.title_cn : lessonBilingual.title_en,
+                                explanation: useLang === 'zh' ? lessonBilingual.explanation_cn : lessonBilingual.explanation_en,
+                                title_cn: lessonBilingual.title_cn,
+                                title_en: lessonBilingual.title_en,
+                                explanation_cn: lessonBilingual.explanation_cn,
+                                explanation_en: lessonBilingual.explanation_en,
+                                images: lessonFromAgents.images || [],
+                            },
+                            questions: genQuestions,
+                        });
                     }
+                } catch (e) {
+                    diagLog(
+                        '[diagnostic] agents run failed, falling back to Express path:',
+                        e && e.message ? e.message : e
+                    );
                 }
+            }
+
+            diagLog('[diagnostic] branch selection, useDb:', useDb);
+            if (!useDb) {
+                diagLog('[diagnostic] in-memory mode');
 
                 const sysTpl = (useLang === 'zh' && prompts && prompts.diagnostic.system_zh)
                     ? prompts.diagnostic.system_zh
@@ -394,6 +453,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                     retrieval_snippets: JSON.stringify([]),
                     knowledge_points: JSON.stringify(knowledgePointsForPrompt),
                     knowledge_point_ids_plan: JSON.stringify(knowledgePointIdsPlanForNumQuestions),
+                    question_types_plan: JSON.stringify(questionTypesPlan),
                     avoid_metadata: JSON.stringify([]),
                     grade_guidance: gradeGuidance,
                     feedback_context: feedbackContext,
@@ -413,6 +473,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                     setProgress('generating', 42, 'AI is generating questions');
                     completion = await createChatCompletionJson(aiClient, {
                         model,
+                        temperature: Number(process.env.DIAG_GEN_TEMPERATURE) || 0.55,
                         messages: [
                             { role: 'system', content: sysTpl },
                             { role: 'user', content: userMessage }
@@ -451,14 +512,18 @@ function registerDiagnosticRoutes({ app, deps }) {
                         const planned = knowledgePointIdsPlanForNumQuestions[idx];
                         if (Number.isInteger(planned) && (!allowedKnowledgePointIds.size || allowedKnowledgePointIds.has(planned))) {
                             q.knowledge_point_id = planned;
-                            return;
-                        }
-                        const kpId = Number(q.knowledge_point_id);
-                        if (!Number.isInteger(kpId) || (allowedKnowledgePointIds.size && !allowedKnowledgePointIds.has(kpId))) {
-                            q.knowledge_point_id = fallbackKpId;
                         } else {
-                            q.knowledge_point_id = kpId;
+                            const kpId = Number(q.knowledge_point_id);
+                            if (!Number.isInteger(kpId) || (allowedKnowledgePointIds.size && !allowedKnowledgePointIds.has(kpId))) {
+                                q.knowledge_point_id = fallbackKpId;
+                            } else {
+                                q.knowledge_point_id = kpId;
+                            }
                         }
+                        const plannedType = questionTypesPlan[idx] || 'mcq';
+                        q.type = plannedType;
+                        q.question_type = plannedType;
+                        if (plannedType === 'grid_in') q.options = null;
                     });
                 }
 
@@ -773,38 +838,40 @@ function registerDiagnosticRoutes({ app, deps }) {
                         let insertedId = null;
                         try {
                             const ins = await pool.query(
-                                `INSERT INTO questions(content_cn, content_en, options, content_options_hash, metadata, embedding, answer_cn, answer_en, explanation_cn, explanation_en, knowledge_point_id, grade_id, subject_id)
-                                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-                                 ON CONFLICT (content_options_hash) DO UPDATE
-                                 SET content_cn = EXCLUDED.content_cn,
-                                     content_en = EXCLUDED.content_en,
-                                     options = EXCLUDED.options,
-                                     metadata = EXCLUDED.metadata,
-                                     embedding = EXCLUDED.embedding,
-                                     answer_cn = EXCLUDED.answer_cn,
-                                     answer_en = EXCLUDED.answer_en,
-                                     explanation_cn = EXCLUDED.explanation_cn,
-                                     explanation_en = EXCLUDED.explanation_en,
-                                     knowledge_point_id = EXCLUDED.knowledge_point_id,
-                                     grade_id = EXCLUDED.grade_id,
-                                     subject_id = EXCLUDED.subject_id
-                                 WHERE questions.retired_at IS NULL
-                                 RETURNING id`,
-                                [
-                                    q.content_cn,
-                                    q.content_en,
-                                    JSON.stringify(q.options),
-                                    q.content_options_hash,
-                                    q.metadata ? JSON.stringify(q.metadata) : null,
-                                    Array.isArray(q.embedding) ? q.embedding : null,
-                                    q.answer_cn,
-                                    q.answer_en,
-                                    q.explanation_cn,
-                                    q.explanation_en,
-                                    q.knowledge_point_id || null,
-                                    useGradeId,
-                                    useSubjectId
-                                ]
+                                `INSERT INTO questions(content_cn, content_en, options, content_options_hash, metadata, embedding, answer_cn, answer_en, explanation_cn, explanation_en, knowledge_point_id, grade_id, subject_id, question_type)
+                         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+                         ON CONFLICT (content_options_hash) DO UPDATE
+                         SET content_cn = EXCLUDED.content_cn,
+                             content_en = EXCLUDED.content_en,
+                             options = EXCLUDED.options,
+                             metadata = EXCLUDED.metadata,
+                             embedding = EXCLUDED.embedding,
+                             answer_cn = EXCLUDED.answer_cn,
+                             answer_en = EXCLUDED.answer_en,
+                             explanation_cn = EXCLUDED.explanation_cn,
+                             explanation_en = EXCLUDED.explanation_en,
+                             knowledge_point_id = EXCLUDED.knowledge_point_id,
+                             grade_id = EXCLUDED.grade_id,
+                             subject_id = EXCLUDED.subject_id,
+                             question_type = EXCLUDED.question_type
+                         WHERE questions.retired_at IS NULL
+                         RETURNING id`,
+                            [
+                                q.content_cn,
+                                q.content_en,
+                                q.options == null ? null : JSON.stringify(q.options),
+                                q.content_options_hash,
+                                q.metadata ? JSON.stringify(q.metadata) : null,
+                                Array.isArray(q.embedding) ? q.embedding : null,
+                                q.answer_cn,
+                                q.answer_en,
+                                q.explanation_cn,
+                                q.explanation_en,
+                                q.knowledge_point_id || null,
+                                useGradeId,
+                                useSubjectId,
+                                String(q.type || q.question_type || 'mcq').toLowerCase() === 'grid_in' ? 'grid_in' : 'mcq',
+                            ]
                             );
                             insertedId = ins.rows[0] ? Number(ins.rows[0].id) : null;
                         } catch { }
@@ -852,7 +919,7 @@ function registerDiagnosticRoutes({ app, deps }) {
 
                         questionsOut.push({
                             id: Number.isInteger(insertedId) ? insertedId : null,
-                            type: q.type,
+                            type: q.type || q.question_type || 'mcq',
                             content_cn: q.content_cn,
                             content_en: q.content_en,
                             options: q.options,

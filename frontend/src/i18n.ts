@@ -56,6 +56,8 @@ const resources = {
             "select": "Select",
             "save_prefs": "Save Preferences",
             "please_login": "Please login first",
+            "session_expired": "Your session has expired. Please log in again.",
+            "grid_in_placeholder": "Enter a number (e.g. 12, -3, 1/2, 0.5)",
             "saved": "Preferences saved",
             "generated": "Generated",
             // Grades
@@ -227,6 +229,8 @@ const resources = {
             "select": "选择",
             "save_prefs": "保存偏好",
             "please_login": "请先登录",
+            "session_expired": "登录已过期，请重新登录。",
+            "grid_in_placeholder": "请输入数字（如 12、-3、1/2、0.5）",
             "saved": "已保存偏好",
             "generated": "生成内容",
             // Grades

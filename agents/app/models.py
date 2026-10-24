@@ -43,10 +43,12 @@ class DiagnosticRunRequest(BaseModel):
     student_user_ids: list[int] = Field(default_factory=list)
     grade_id: int | None = None
     subject_id: int | None = None
+    subject_code: str = ""
     grade_guidance: str = ""
     retrieval_snippets: list[Any] = Field(default_factory=list)
     avoid_metadata: list[Any] = Field(default_factory=list)
     feedback_context: dict[str, Any] = Field(default_factory=dict)
+    question_types_plan: list[str] = Field(default_factory=list)
     meta: dict[str, Any] = Field(default_factory=dict)
     use_db_planner: bool = True
     check_db_hashes: bool = True

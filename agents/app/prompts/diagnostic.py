@@ -27,7 +27,11 @@ SYSTEM_ZH = """你是出题与诊断的教师，输出必须为严格的 JSON。
 USER_EN = """Generate a diagnostic test for this student. Inputs: {student_profile}.
 Grade/difficulty guidance (MUST follow): {grade_guidance}
 
-You MUST generate exactly {num_questions} questions (questions.length === {num_questions}). ALL questions must be objective multiple-choice (type: "mcq"), with exactly 4 options in each language (options.en.length === 4 AND options.zh.length === 4), and ONLY ONE correct answer. Use these retrieval_snippets for reference: {retrieval_snippets}.
+You MUST generate exactly {num_questions} questions (questions.length === {num_questions}).
+Question types are pre-assigned per index: {question_types_plan} (each "mcq" or "grid_in").
+- mcq: exactly 4 options in each language; one correct answer in the options.
+- grid_in (SAT-style numeric fill): NO options; answer_cn/answer_en are the same pure numeric string (integer, decimal, fraction like 3/4, or negative). No units/words; no working steps.
+Use these retrieval_snippets for reference: {retrieval_snippets}.
 
 IMPORTANT (feature extraction / metadata):
 - For EACH question, include a "metadata" object used for deduplication and retrieval.
@@ -53,7 +57,8 @@ Return strict JSON: {{"lesson": {{"title","explanation","images":[]}}, "question
 USER_ZH = """为学生生成诊断测试。输入：{student_profile}。
 年级/难度要求（必须遵守）：{grade_guidance}
 
-你必须严格生成{num_questions}道题。所有题目都是4选1客观选择题（type: "mcq"）。可参考片段：{retrieval_snippets}。
+你必须严格生成{num_questions}道题。题型计划：{question_types_plan}（mcq 或 grid_in）。
+mcq：四选一；grid_in：无选项，只填最终数值（整数/小数/分数/负数）。可参考片段：{retrieval_snippets}。
 
 重要：每题包含稳定的 metadata（自由文本用英文）。避开高频 metadata：{avoid_metadata}。
 如果题目是具体柱状/饼/折线数据（不是定义题），metadata 必须含 chart：{{"type":"bar"|"pie"|"line","labels":[...],"values":[...],"title":null,"yLabel":"mm"}}，题干重复同一组数据；坐标轴单位写在 yLabel。问单位时不要把答案写进题干（不要写 rainfall in millimeters）。
@@ -87,6 +92,7 @@ def build_user_prompt(
     retrieval_snippets: str = "[]",
     avoid_metadata: str = "[]",
     feedback_context: str = "{}",
+    question_types_plan: str = "[]",
 ) -> str:
     tpl = USER_ZH if lang == "zh" else USER_EN
     return apply_template(tpl, {
@@ -98,6 +104,7 @@ def build_user_prompt(
         "feedback_context": feedback_context,
         "knowledge_points": knowledge_points,
         "knowledge_point_ids_plan": knowledge_point_ids_plan,
+        "question_types_plan": question_types_plan,
     })
 
 

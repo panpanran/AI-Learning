@@ -22,23 +22,32 @@ module.exports = {
                 "required": [
                     "id", "type",
                     "content_cn", "content_en",
-                    "options", "answer_cn", "answer_en",
+                    "answer_cn", "answer_en",
                     "explanation_cn", "explanation_en",
                     "knowledge_point_id"
                 ],
                 "properties": {
                     "id": { "anyOf": [{ "type": "integer" }, { "type": "string" }] },
-                    "type": { "type": "string", "enum": ["mcq"] },
+                    "type": { "type": "string", "enum": ["mcq", "grid_in"] },
                     "content_cn": { "type": "string" },
                     "content_en": { "type": "string" },
                     "options": {
-                        "type": "object",
-                        "properties": {
-                            "zh": { "type": "array", "items": { "type": "string" }, "minItems": 4, "maxItems": 4 },
-                            "en": { "type": "array", "items": { "type": "string" }, "minItems": 4, "maxItems": 4 }
-                        },
-                        "required": ["zh", "en"],
-                        "additionalProperties": false
+                        "anyOf": [
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "zh": { "type": "array", "items": { "type": "string" }, "minItems": 4, "maxItems": 4 },
+                                    "en": { "type": "array", "items": { "type": "string" }, "minItems": 4, "maxItems": 4 }
+                                },
+                                "required": ["zh", "en"],
+                                "additionalProperties": false
+                            },
+                            { "type": "null" },
+                            {
+                                "type": "object",
+                                "maxProperties": 0
+                            }
+                        ]
                     },
                     "answer_cn": { "type": "string" },
                     "answer_en": { "type": "string" },
@@ -47,7 +56,13 @@ module.exports = {
                     "knowledge_point_id": { "type": "integer" },
                     "content_options_hash": { "type": "string" }
                 },
-                "additionalProperties": true
+                "additionalProperties": true,
+                "if": {
+                    "properties": { "type": { "const": "mcq" } }
+                },
+                "then": {
+                    "required": ["options"]
+                }
             }
         }
     },

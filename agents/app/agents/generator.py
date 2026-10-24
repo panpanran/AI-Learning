@@ -65,16 +65,23 @@ def _normalize_question(
     plan: list[int],
     allowed_ids: set[int],
     fallback_kp_id: int | None,
+    type_plan: list[str] | None = None,
 ) -> dict[str, Any] | None:
     q = _coerce_question_shape(q if isinstance(q, dict) else {})
     if not q or not (q.get("content_en") or q.get("content_cn")):
         return None
-    bilingual = extract_bilingual_options(q.get("options"))
-    if not bilingual or len(bilingual["zh"]) != 4 or len(bilingual["en"]) != 4:
-        return None
+
+    planned_type = "mcq"
+    if type_plan and index < len(type_plan):
+        planned_type = str(type_plan[index] or "mcq").lower()
+    elif str(q.get("type") or "").lower() == "grid_in":
+        planned_type = "grid_in"
+    if planned_type not in ("mcq", "grid_in"):
+        planned_type = "mcq"
+
     answer_en = str(q.get("answer_en") or "").strip()
     answer_cn = str(q.get("answer_cn") or "").strip()
-    if answer_en not in bilingual["en"] or answer_cn not in bilingual["zh"]:
+    if not answer_en or not answer_cn:
         return None
 
     planned = plan[index] if index < len(plan) else None
@@ -86,8 +93,30 @@ def _normalize_question(
         if kp_id is not None and allowed_ids and kp_id not in allowed_ids:
             kp_id = fallback_kp_id
 
+    if planned_type == "grid_in":
+        return {
+            "type": "grid_in",
+            "question_type": "grid_in",
+            "content_cn": q.get("content_cn") or "",
+            "content_en": q.get("content_en") or "",
+            "options": None,
+            "answer_cn": answer_cn,
+            "answer_en": answer_en,
+            "explanation_cn": q.get("explanation_cn") or "",
+            "explanation_en": q.get("explanation_en") or "",
+            "knowledge_point_id": kp_id,
+            "metadata": q.get("metadata") if isinstance(q.get("metadata"), dict) else {},
+        }
+
+    bilingual = extract_bilingual_options(q.get("options"))
+    if not bilingual or len(bilingual["zh"]) != 4 or len(bilingual["en"]) != 4:
+        return None
+    if answer_en not in bilingual["en"] or answer_cn not in bilingual["zh"]:
+        return None
+
     return {
         "type": "mcq",
+        "question_type": "mcq",
         "content_cn": q.get("content_cn") or "",
         "content_en": q.get("content_en") or "",
         "options": {"zh": bilingual["zh"], "en": bilingual["en"]},
@@ -111,12 +140,14 @@ def generate_mcq_batch(
     retrieval_snippets: list[Any] | None = None,
     avoid_metadata: list[Any] | None = None,
     feedback_context: dict[str, Any] | None = None,
+    question_types_plan: list[str] | None = None,
 ) -> dict[str, Any]:
     if not OPENAI_API_KEY:
         raise RuntimeError("OpenAI not configured")
 
     allowed_ids = {int(kp["id"]) for kp in knowledge_points if kp.get("id") is not None}
     fallback_kp_id = int(knowledge_points[0]["id"]) if knowledge_points else None
+    type_plan = list(question_types_plan or [])
 
     user_msg = build_user_prompt(
         lang,
@@ -128,10 +159,12 @@ def generate_mcq_batch(
         retrieval_snippets=json.dumps(retrieval_snippets or [], ensure_ascii=False),
         avoid_metadata=json.dumps(avoid_metadata or [], ensure_ascii=False),
         feedback_context=json.dumps(feedback_context or {}, ensure_ascii=False),
+        question_types_plan=json.dumps(type_plan),
     )
 
     client = OpenAI(api_key=OPENAI_API_KEY)
     model = os.getenv("OPENAI_MODEL", OPENAI_MODEL or "gpt-4.1-mini")
+    temperature = float(os.getenv("DIAG_GEN_TEMPERATURE", "0.55"))
     messages = [
         {"role": "system", "content": get_system_prompt(lang)},
         {"role": "user", "content": user_msg},
@@ -140,7 +173,7 @@ def generate_mcq_batch(
     try:
         completion = client.chat.completions.create(
             model=model,
-            temperature=0.2,
+            temperature=temperature,
             messages=messages,
             response_format={"type": "json_object"},
             max_tokens=5000,
@@ -148,7 +181,7 @@ def generate_mcq_batch(
     except Exception as exc:
         if "response_format" in str(exc).lower():
             completion = client.chat.completions.create(
-                model=model, temperature=0.2, messages=messages, max_tokens=5000
+                model=model, temperature=temperature, messages=messages, max_tokens=5000
             )
         else:
             raise
@@ -160,7 +193,9 @@ def generate_mcq_batch(
 
     questions = []
     for idx, q in enumerate(parsed["questions"]):
-        normalized = _normalize_question(q, idx, knowledge_point_ids_plan, allowed_ids, fallback_kp_id)
+        normalized = _normalize_question(
+            q, idx, knowledge_point_ids_plan, allowed_ids, fallback_kp_id, type_plan
+        )
         if normalized:
             questions.append(normalized)
 
