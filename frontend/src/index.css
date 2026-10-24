@@ -246,6 +246,36 @@ body {
     border: 1px solid #e5e7eb
 }
 
+/* FS-20261024-math-grid-in: visible fill-in blank */
+.grid-in-underscore {
+    letter-spacing: 1px;
+    color: var(--muted, #6b7280);
+    font-weight: 600;
+}
+
+.grid-in-answer {
+    max-width: 420px;
+}
+
+.grid-in-input {
+    display: block;
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 12px;
+    font-size: 18px;
+    line-height: 1.3;
+    border: none;
+    border-radius: 0;
+    border-bottom: 2px solid #111827;
+    background: transparent;
+    outline: none;
+}
+
+.grid-in-input:focus {
+    border-bottom-color: #2563eb;
+    box-shadow: none;
+}
+
 .label {
     display: block;
     margin-top: 12px;

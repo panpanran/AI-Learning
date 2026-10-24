@@ -24,6 +24,39 @@ function feDiagLog(...args: any[]) {
     }
 }
 
+/** Options usable as MCQ choices (non-empty list). */
+function mcqOptionsForLang(q: any, lang: string): string[] {
+    if (!q) return []
+    const bilingualOpts = q.options_bilingual || q.optionsBilingual || null
+    const raw = (bilingualOpts && (lang === 'zh' ? bilingualOpts.zh : bilingualOpts.en)) ||
+        (q.options && !Array.isArray(q.options) && (lang === 'zh' ? q.options.zh : q.options.en)) ||
+        (Array.isArray(q.options) ? q.options : [])
+    if (!Array.isArray(raw)) return []
+    return raw.map((x: any) => String(x ?? '').trim()).filter(Boolean)
+}
+
+/** FS-20261024-math-grid-in: treat explicit type or optionless items as fill-in. */
+function isGridInQuestion(q: any, lang: string = 'en'): boolean {
+    if (!q) return false
+    const t = String(q.type || q.question_type || '').toLowerCase()
+    if (t === 'grid_in' || t === 'grid-in' || t === 'short') return true
+    const opts = mcqOptionsForLang(q, lang)
+    // Even if labeled mcq, no choices ⇒ show fill-in (common when type stamp is wrong)
+    if (opts.length === 0) return true
+    return false
+}
+
+function normalizeDiagnosticQuestions(questions: any[], lang: string = 'en'): any[] {
+    if (!Array.isArray(questions)) return []
+    return questions.map((q) => {
+        if (!q || typeof q !== 'object') return q
+        if (isGridInQuestion(q, lang)) {
+            return { ...q, type: 'grid_in', question_type: 'grid_in', _answer: q._answer != null ? q._answer : '' }
+        }
+        return { ...q, type: q.type || 'mcq' }
+    })
+}
+
 function App() {
     const navigate = useNavigate();
     const location = useLocation();
@@ -316,7 +349,11 @@ function App() {
                         token: payload.token ? '<redacted>' : null,
                     })
                     const resp = await API.post('/api/generate/diagnostic', payload)
-                    setDiagnostic({ lessonId: resp.data.lessonId, lesson: resp.data.lesson, questions: resp.data.questions })
+                    setDiagnostic({
+                        lessonId: resp.data.lessonId,
+                        lesson: resp.data.lesson,
+                        questions: normalizeDiagnosticQuestions(resp.data.questions || [], effectiveLang),
+                    })
                     setDiagnosticError(null)
                 } catch (e: any) {
                     feDiagLog('[fe][diagnostic] error /api/generate/diagnostic', {
@@ -673,25 +710,30 @@ function App() {
                                                     lang
                                                 )
 
-                                                const bilingualOpts = q && (q.options_bilingual || q.optionsBilingual || null)
-                                                const options = (bilingualOpts && (lang === 'zh' ? bilingualOpts.zh : bilingualOpts.en)) ||
-                                                    (q && q.options && !Array.isArray(q.options) && (lang === 'zh' ? q.options.zh : q.options.en)) ||
-                                                    (Array.isArray(q.options) ? q.options : [])
+                                                const options = mcqOptionsForLang(q, lang)
+                                                const gridIn = isGridInQuestion(q, lang)
 
                                                 return (
                                                     <>
                                                         <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
-                                                            <div style={{ flex: 1 }}><strong>{idx + 1}.</strong> {content}</div>
+                                                            <div style={{ flex: 1 }}>
+                                                                <strong>{idx + 1}.</strong> {content}
+                                                                {gridIn && (
+                                                                    <span className="grid-in-underscore" aria-hidden="true">
+                                                                        {' '}________
+                                                                    </span>
+                                                                )}
+                                                            </div>
                                                             <TtsSpeakButton
                                                                 lang={lang}
                                                                 text={String(content || '')}
-                                                                options={Array.isArray(options) ? options.map((x: any) => String(x)) : []}
+                                                                options={gridIn ? [] : options}
                                                                 className="btn"
-                                                                title={lang === 'zh' ? '朗读题目和选项' : 'Read question and options'}
+                                                                title={lang === 'zh' ? (gridIn ? '朗读题目' : '朗读题目和选项') : (gridIn ? 'Read question' : 'Read question and options')}
                                                             />
                                                         </div>
                                                         <QuestionChart spec={parseQuestionChart(q, lang)} />
-                                                        {q.type === 'mcq' && options && (
+                                                        {!gridIn && options.length > 0 && (
                                                             <div style={{ marginTop: 8 }}>
                                                                 {options.map((opt: any, i: number) => (
                                                                     <label key={i} style={{ display: 'block', marginTop: 6 }}>
@@ -715,28 +757,34 @@ function App() {
                                                                 ))}
                                                             </div>
                                                         )}
+                                                        {gridIn && (
+                                                            <div className="grid-in-answer" style={{ marginTop: 12 }}>
+                                                                <label className="label" htmlFor={`grid-in-${q.id}`} style={{ marginTop: 0 }}>
+                                                                    {t('grid_in_label') || (lang === 'zh' ? '你的答案' : 'Your answer')}
+                                                                </label>
+                                                                <input
+                                                                    id={`grid-in-${q.id}`}
+                                                                    className="grid-in-input"
+                                                                    type="text"
+                                                                    inputMode="decimal"
+                                                                    autoComplete="off"
+                                                                    placeholder={t('grid_in_placeholder') || t('answer')}
+                                                                    value={q._answer != null ? String(q._answer) : ''}
+                                                                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                                                                        const val = e.target.value
+                                                                        setDiagnostic((prev: any) => ({
+                                                                            ...prev,
+                                                                            questions: prev.questions.map((qq: any) =>
+                                                                                qq.id === q.id ? { ...qq, type: 'grid_in', _answer: val } : qq
+                                                                            )
+                                                                        }))
+                                                                    }}
+                                                                />
+                                                            </div>
+                                                        )}
                                                     </>
                                                 )
                                             })()}
-                                            {(q.type === 'grid_in' || q.type === 'short') && (
-                                                <div style={{ marginTop: 8 }}>
-                                                    <input
-                                                        className="select"
-                                                        inputMode="decimal"
-                                                        placeholder={t('grid_in_placeholder') || t('answer')}
-                                                        value={q._answer != null ? String(q._answer) : ''}
-                                                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                                                            const val = e.target.value
-                                                            setDiagnostic((prev: any) => ({
-                                                                ...prev,
-                                                                questions: prev.questions.map((qq: any) =>
-                                                                    qq.id === q.id ? { ...qq, _answer: val } : qq
-                                                                )
-                                                            }))
-                                                        }}
-                                                    />
-                                                </div>
-                                            )}
                                         </div>
                                     ))}
                                 </div>
@@ -746,12 +794,9 @@ function App() {
                                         const lang = effectiveLang
                                         const answers = (diagnostic.questions || []).map((q: any) => {
                                             if (!q) return { questionId: null, answer: '' }
-                                            if (q.type === 'mcq' && typeof q._answerIndex === 'number') {
-                                                const bilingualOpts = q && (q.options_bilingual || q.optionsBilingual || null)
-                                                const opts = (bilingualOpts && (lang === 'zh' ? bilingualOpts.zh : bilingualOpts.en)) ||
-                                                    (q && q.options && !Array.isArray(q.options) && (lang === 'zh' ? q.options.zh : q.options.en)) ||
-                                                    (Array.isArray(q.options) ? q.options : [])
-                                                const chosen = opts && opts[q._answerIndex] != null ? String(opts[q._answerIndex]) : String(q._answer || '')
+                                            if (!isGridInQuestion(q, lang) && typeof q._answerIndex === 'number') {
+                                                const opts = mcqOptionsForLang(q, lang)
+                                                const chosen = opts[q._answerIndex] != null ? String(opts[q._answerIndex]) : String(q._answer || '')
                                                 return { questionId: q.id, answer: chosen }
                                             }
                                             return { questionId: q.id, answer: q._answer != null ? String(q._answer) : '' }
