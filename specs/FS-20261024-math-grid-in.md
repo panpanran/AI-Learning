@@ -12,7 +12,7 @@
 | **Packages** | frontend, backend, agents |
 | **Created** | 2026-10-24 |
 | **Ready** | 2026-10-24 (human:「按你说的开工」) |
-| **Implemented** | 2026-10-24 |
+| **Implemented** | 2026-10-24; fix 2026-10-30 (human:「开工，开始修复」) |
 
 ## Naming note
 
@@ -55,6 +55,7 @@
 4. **AC-4** — Given accepted numeric forms (integer, decimal, proper/improper fraction, negative), When `normalizeGridInAnswer` runs, Then equivalent representations compare equal per the normalization rules in §5.
 5. **AC-5** — Given a `grid_in` question in the exam UI, When the student types an answer, Then the value is held in React state (controlled) and included in `/api/submit/diagnostic` payload.
 6. **AC-6** — Given Results/History for a grid-in item, When rendered, Then UI shows given vs correct text and does not require option lists.
+7. **AC-7** (fix 2026-10-30) — Given generated or bank items in any order (after dedupe, re-rank, KP alignment, or refine), When the final Math 5-pack is assembled, Then each item's type comes from its own shape (4 bilingual options → `mcq`; no options + numeric answers → `grid_in`; else dropped), an `mcq` never loses its options, and the pack is 4 `mcq` + 1 `grid_in` with the grid-in in the last slot (other-type fallback only when one type is exhausted after retries).
 
 ## 4. Open questions
 
@@ -138,6 +139,7 @@ Store canonical answers from the model as clean strings (`"-3"`, `"0.25"`, `"3/4
 | AC-4 | Unit matrix int/dec/frac/neg | pass |
 | AC-5 | Controlled `grid_in` input in App.tsx | pass (code + build) |
 | AC-6 | Results uses answer text (no options required) | pass (existing path) |
+| AC-7 | `backend/test/questionTypePlan.test.js` (classify / quota / order); `agents/tests/test_question_type_plan.py`; `test_diagnostic_run_plan.py::test_math_mix_is_four_mcq_one_grid_even_when_grid_items_come_first`, `::test_refine_that_adds_choices_to_grid_in_is_discarded` | pass (unit); live re-test pending deploy |
 
 ## 8. Test plan
 
@@ -166,9 +168,18 @@ cd agents; $env:PYTHONPATH=(Get-Location).Path; python -m pytest tests/test_ques
 # Live: Math diagnostic N=5 → last item is fill blank
 ```
 
+**Fix 2026-10-30 — "3 of 5 are fill-ins" (AC-7):**
+- Root cause: types were stamped by **position** (`plan[idx]`) after dedupe / re-rank / KP alignment shifted items. Real grid-ins landing in slots 0–3 became `mcq` with null options (UI shows them as fill-ins); the MCQ landing in slot 4 had its options nulled. Same pattern in agents `diagnostic_run`, Express `dbFirstSelectAndMaybeGenerateWithGpt`, and route agents / in-memory paths.
+- Type is now derived from shape everywhere (`classifyQuestionShape` in `backend/lib/questionTypePlan.js` and `agents/app/agents/question_type_plan.py`); the prompt type plan only steers generation. Items with unparseable choices are never classified as grid-in.
+- Assembly by quota: agents `fill_type_slots` + one regenerate pass for empty slots' KP+type, then `fill_remaining_any_type`; Express bank pick `pickWithTypeQuota` (with explicit grid_in fetch), GPT asked for only the missing grid-in count (+1 spare), route fill loop respects quota (last attempt relaxed) and skips already-used hashes, final `orderByTypePlan`.
+- Bank rows are classified by shape on read (`mapQuestionRow`), so a mislabeled row cannot render as a fill-in with an MCQ answer key.
+- Agents refine output that changes an item's shape is discarded in favor of the pre-refine item.
+- Data repair (Neon, human-approved 2026-10-30): relabeled `mcq`+null-options rows with numeric answers to `grid_in` — ids 3047, 3052, 3060, 3065, 3066, 3072; retired 3061, 3067 (`retired_reason` = choices stripped by position-based stamp). Post-check: 0 active `mcq` rows with null options.
+
 **Known limits / deltas:**
-- DB-first bank reuse may still return mostly mcq if bank has no grid_in yet; GPT fill + type stamp improve mix on newly generated items.
-- Live Math generate not run this session (needs OpenAI + Neon).
+- Live Math generate after the fix not run this session (needs deploy).
+- If one type is still short after all fill attempts, the last attempt fills with the other type rather than failing the diagnostic.
+- Express GPT/agents KP alignment by slot index is unchanged (pre-existing behavior).
 - Mixed numbers `1 1/2` deferred.
 
 ## 11. Evidence
@@ -176,10 +187,12 @@ cd agents; $env:PYTHONPATH=(Get-Location).Path; python -m pytest tests/test_ques
 - `backend` vitest gridInAnswer: **4 passed**
 - `agents` pytest type plan + prior tests: **11 passed**
 - `frontend npm run build`: success
+- Fix 2026-10-30: `cd backend; npx vitest run` → **4 files, 46 tests passed** (incl. `questionTypePlan.test.js` 7 passed); `node --check index.js` ok; route module loads. `cd agents; python -m pytest -q` → **17 passed**.
+- Diagnosis 2026-10-30 (read-only Neon): user 2 sessions 10-29 showed rows 3065/3066 (`mcq`, options null) and 3067 (MCQ stem as `grid_in`) in one 5-pack.
 
 ## 12. Follow-ups
 
-- Prefer reserving one unused bank slot / force-generate grid_in when DB-first shortfall mix lacks it
+- ~~Prefer reserving one unused bank slot / force-generate grid_in when DB-first shortfall mix lacks it~~ done in fix 2026-10-30
 - Enable grid_in for Science / English (deterministic only)
 - Explicitly never for Chinese open response without AI budget
 - Mixed numbers `1 1/2` if curriculum needs

@@ -112,3 +112,96 @@ def test_regenerate_when_short_after_dedupe():
     assert len(plan) == 3
     for i, q in enumerate(result.questions):
         assert int(q["knowledge_point_id"]) == int(plan[i])
+
+
+def _fake_grid(i: int, kp: int) -> dict:
+    return {
+        "type": "grid_in",
+        "content_en": f"G{i}?",
+        "content_cn": f"填{i}?",
+        "options": None,
+        "answer_en": str(10 + i),
+        "answer_cn": str(10 + i),
+        "explanation_en": "because",
+        "explanation_cn": "因为",
+        "knowledge_point_id": kp,
+        "content_options_hash": f"grid-{i}",
+        "metadata": {"type": "grid", "nums": [i, 2]},
+    }
+
+
+def _run_math(fake_generate, fake_quality):
+    kps = [KnowledgePoint(**kp) for kp in _kp_list(4)]
+    req = DiagnosticRunRequest(
+        num_questions=5,
+        kp_list=kps,
+        lang="en",
+        subject_code="math",
+        check_db_hashes=False,
+        use_db_planner=False,
+        persist=False,
+        enable_refine=False,
+        max_refine_rounds=0,
+    )
+    with (
+        patch("app.orchestrators.diagnostic_run.generate_mcq_batch", side_effect=fake_generate),
+        patch("app.orchestrators.diagnostic_run.run_diagnostic_quality", side_effect=fake_quality),
+        patch("app.orchestrators.diagnostic_run.fetch_global_avoid_metadata", return_value=[]),
+        patch("app.orchestrators.diagnostic_run.fetch_structural_keys_in_db", return_value=set()),
+        patch("app.orchestrators.diagnostic_run.fetch_hashes_in_db", return_value=set()),
+    ):
+        return run_diagnostic_run(req)
+
+
+def _passthrough_quality(req):
+    class R:
+        batch_id = "b"
+        batch = {}
+        rows = []
+        refine_rounds = 0
+        questions = list(req.questions)
+
+    return R()
+
+
+def test_math_mix_is_four_mcq_one_grid_even_when_grid_items_come_first():
+    def fake_generate(**kwargs):
+        plan = kwargs.get("knowledge_point_ids_plan") or []
+        qs = []
+        for i in range(len(plan)):
+            # Grid-ins land at indices 1 and 2; the planned grid slot (4) holds an MCQ.
+            qs.append(_fake_grid(i, plan[i]) if i in (1, 2) else _fake_question(i, plan[i]))
+        return {"questions": qs, "lesson": {}}
+
+    result = _run_math(fake_generate, _passthrough_quality)
+    types = [q["type"] for q in result.questions]
+    assert types == ["mcq", "mcq", "mcq", "mcq", "grid_in"]
+    for q in result.questions[:4]:
+        assert q["options"] and len(q["options"]["en"]) == 4
+    assert result.questions[4]["options"] is None
+
+
+def test_refine_that_adds_choices_to_grid_in_is_discarded():
+    def fake_generate(**kwargs):
+        plan = kwargs.get("knowledge_point_ids_plan") or []
+        qs = [_fake_grid(i, plan[i]) if i == 4 else _fake_question(i, plan[i]) for i in range(len(plan))]
+        return {"questions": qs, "lesson": {}}
+
+    def adding_choices_quality(req):
+        class R:
+            batch_id = "b"
+            batch = {}
+            rows = []
+            refine_rounds = 1
+            questions = [
+                {**q, "options": {"en": ["1", "2", "3", "14"], "zh": ["1", "2", "3", "14"]}}
+                if q.get("type") == "grid_in"
+                else q
+                for q in req.questions
+            ]
+
+        return R()
+
+    result = _run_math(fake_generate, adding_choices_quality)
+    assert [q["type"] for q in result.questions] == ["mcq", "mcq", "mcq", "mcq", "grid_in"]
+    assert result.questions[4]["options"] is None

@@ -9,7 +9,12 @@ const { queueDiagnosticLangWatchEvaluations } = require('../lib/langwatchReporte
 const { loadFeedbackContextForPrompt } = require('../lib/feedbackStore');
 const { buildKnowledgePointIdsPlan } = require('../lib/knowledgePointPlanner');
 const { isAgentsDiagnosticRunEnabled, runAgentsDiagnosticRun } = require('../lib/agentClient');
-const { buildQuestionTypePlan } = require('../lib/questionTypePlan');
+const {
+    buildQuestionTypePlan,
+    countGridIn,
+    classifyQuestionShape,
+    orderByTypePlan,
+} = require('../lib/questionTypePlan');
 
 /**
  * Append Ragas-compatible evaluation records to ragas/buffer.jsonl (non-blocking).
@@ -360,10 +365,9 @@ function registerDiagnosticRoutes({ app, deps }) {
                                     out.knowledge_point_id = fallbackKpId;
                                 }
                             }
-                            const plannedType = questionTypesPlan[idx] || 'mcq';
-                            out.type = plannedType;
-                            out.question_type = plannedType;
-                            if (plannedType === 'grid_in') out.options = null;
+                            const shapeType = classifyQuestionShape(out) || (out.type === 'grid_in' ? 'grid_in' : 'mcq');
+                            out.type = shapeType;
+                            out.question_type = shapeType;
                             return out;
                         });
                         setProgress('evaluating', 94, 'Scheduling quality evaluation');
@@ -520,11 +524,11 @@ function registerDiagnosticRoutes({ app, deps }) {
                                 q.knowledge_point_id = kpId;
                             }
                         }
-                        const plannedType = questionTypesPlan[idx] || 'mcq';
-                        q.type = plannedType;
-                        q.question_type = plannedType;
-                        if (plannedType === 'grid_in') q.options = null;
+                        const shapeType = classifyQuestionShape(q) || 'mcq';
+                        q.type = shapeType;
+                        q.question_type = shapeType;
                     });
+                    gen.questions = orderByTypePlan(gen.questions, questionTypesPlan);
                 }
 
                 diagLog('[diagnostic] returning in-memory diagnostic result');
@@ -648,6 +652,14 @@ function registerDiagnosticRoutes({ app, deps }) {
 
             diagLog('[diagnostic] questionsOut.length after selection =', questionsOut.length);
 
+            const gridTarget = countGridIn(questionTypesPlan);
+            const typeOf = (q) => (q && (q.type || q.question_type) === 'grid_in' ? 'grid_in' : 'mcq');
+            const quotaLeft = () => {
+                const g = questionsOut.filter(q => typeOf(q) === 'grid_in').length;
+                return { grid_in: gridTarget - g, mcq: (numQuestions - gridTarget) - (questionsOut.length - g) };
+            };
+            const usedHashes = new Set(questionsOut.map(q => q && q.content_options_hash).filter(Boolean));
+
             if (questionsOut.length < numQuestions) {
                 diagLog('[diagnostic] still not enough after DB fetch; will insert GPT-generated questions');
                 let returnPool = accepted;
@@ -726,11 +738,12 @@ function registerDiagnosticRoutes({ app, deps }) {
                     }
                 })();
 
-                const maybeRegenerate = async (needCount, relaxStep) => {
+                const maybeRegenerate = async (needCount, relaxStep, gridNeed) => {
                     try {
                         const relaxed = clamp01(Math.max(Number(baseQuestionDedupeCfg.threshold) || 0.9, 0.9) + (Number(relaxStep) || 0) * 0.04);
                         const regenRes = await dbFirstSelectAndMaybeGenerateWithGpt({
                             numQuestions: Math.max(1, Math.min(20, Number(needCount) || 1)),
+                            gridInTarget: Math.max(0, Number(gridNeed) || 0),
                             studentUserIds,
                             gradeId: useGradeId,
                             subjectId: useSubjectId,
@@ -782,13 +795,24 @@ function registerDiagnosticRoutes({ app, deps }) {
                     const metadataThreshold = clamp01(Math.max(Number(metadataThresholdBase) || 0.9, 0.9) + relaxStep * 0.04) ?? 0.95;
                     const semanticThreshold = clamp01(Math.max(Number(semanticThresholdBase) || 0.92, 0.92) + relaxStep * 0.03) ?? 0.96;
 
-                    if (!Array.isArray(returnPool) || returnPool.length < (numQuestions - questionsOut.length)) {
-                        await maybeRegenerate(numQuestions - questionsOut.length, relaxStep);
+                    // Last attempt drops the type quota so a short pool of one type cannot fail the whole diagnostic.
+                    const strictQuota = attempt < maxFillAttempts - 1;
+                    const left = quotaLeft();
+                    const unused = (returnPool || []).filter(q => q && !usedHashes.has(q.content_options_hash));
+                    const availGrid = unused.filter(q => typeOf(q) === 'grid_in').length;
+                    const availMcq = unused.length - availGrid;
+                    const poolShort = strictQuota
+                        ? (availGrid < left.grid_in || availMcq < left.mcq)
+                        : unused.length < (numQuestions - questionsOut.length);
+                    if (poolShort) {
+                        await maybeRegenerate(numQuestions - questionsOut.length, relaxStep, Math.max(0, left.grid_in));
                     }
 
                     const beforeLen = questionsOut.length;
                     for (const q of (returnPool || [])) {
                         if (questionsOut.length >= numQuestions) break;
+                        if (!q || usedHashes.has(q.content_options_hash)) continue;
+                        if (strictQuota && quotaLeft()[typeOf(q)] <= 0) continue;
 
                         if (enableMetadataDedupe && pcForMetadata && q) {
                             try {
@@ -917,9 +941,10 @@ function registerDiagnosticRoutes({ app, deps }) {
                             }
                         }
 
+                        if (q.content_options_hash) usedHashes.add(q.content_options_hash);
                         questionsOut.push({
                             id: Number.isInteger(insertedId) ? insertedId : null,
-                            type: q.type || q.question_type || 'mcq',
+                            type: typeOf(q),
                             content_cn: q.content_cn,
                             content_en: q.content_en,
                             options: q.options,
@@ -948,7 +973,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                     attempt++;
                 }
 
-                questionsOut = questionsOut.slice(0, numQuestions);
+                questionsOut = orderByTypePlan(questionsOut.slice(0, numQuestions), questionTypesPlan);
 
                 if (questionsOut.length < numQuestions) {
                     return res.status(500).json({
@@ -1018,6 +1043,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                 });
             }
 
+            questionsOut = orderByTypePlan(questionsOut, questionTypesPlan);
             const lesson = {
                 title: `${gradeDisplayName} ${subjectDisplayName} ${useLang === 'zh' ? '诊断测试' : 'Diagnostic Test'}`.trim(),
                 explanation: useLang === 'zh' ? lessonBilingual.explanation_cn : lessonBilingual.explanation_en,

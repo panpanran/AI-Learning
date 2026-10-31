@@ -466,7 +466,12 @@ const {
 const { queueUserFeedbackTriage, decideUserFeedback, listUserFeedback, triageUserFeedbackById, triageUserFeedbackBatch, canRetireQuestions, retireQuestionForFeedback, unretireQuestionForFeedback } = require('./lib/userFeedbackTriage');
 const { registerDiagnosticRoutes, reportDiagnosticQuality } = require('./routes/diagnostic');
 const { gridInAnswersEqual, isGridInType } = require('./lib/gridInAnswer');
-const { buildQuestionTypePlan } = require('./lib/questionTypePlan');
+const {
+    buildQuestionTypePlan,
+    countGridIn,
+    classifyQuestionShape,
+    pickWithTypeQuota,
+} = require('./lib/questionTypePlan');
 
 // Postgres support (optional).
 const { Pool } = require('pg');
@@ -1801,6 +1806,7 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
     preferredKnowledgePointIds = null,
     avoidMetadataKnowledgePointId = null,
     dedupeCfgOverride = null,
+    gridInTarget = null,
     promptCtx,
     logFn = null,
     onProgress = null,
@@ -1824,6 +1830,10 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
     const allowedKnowledgePointIds = ctx ? ctx.allowedKnowledgePointIds : null;
     const buildKnowledgePointIdsPlan = ctx ? ctx.buildKnowledgePointIdsPlan : null;
     const max_tokens = ctx && ctx.max_tokens != null ? Number(ctx.max_tokens) : 5000;
+    const subjectCode = (student_profile && student_profile.subject_code != null) ? String(student_profile.subject_code) : null;
+    const gridTarget = Number.isInteger(gridInTarget)
+        ? Math.max(0, Math.min(n, gridInTarget))
+        : countGridIn(buildQuestionTypePlan(n, subjectCode));
 
     if (!Array.isArray(studentUserIds) || !studentUserIds.length) {
         return { error: { status: 400, body: { error: 'studentUserIds required' } } };
@@ -1858,7 +1868,13 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
         const bilingualOptions = extractBilingualOptions(parsedOptions) || { zh: [], en: [] };
         const contentCn = row.content_cn != null ? String(row.content_cn) : '';
         const contentEn = row.content_en != null ? String(row.content_en) : '';
-        const rowType = String(row.question_type || 'mcq').toLowerCase() === 'grid_in' ? 'grid_in' : 'mcq';
+        // Shape wins over the stored label; legacy rows with odd option counts stay mcq.
+        const shapeType = classifyQuestionShape(
+            { options: bilingualOptions, answer_en: row.answer_en, answer_cn: row.answer_cn },
+            { extractOptions: extractBilingualOptions }
+        );
+        const rowType = shapeType || (bilingualOptions.en.length ? 'mcq' : null);
+        if (!rowType) return null;
         const contentOptionsHash = row.content_options_hash
             ? String(row.content_options_hash)
             : computeQuestionContentOptionsHash(
@@ -1890,7 +1906,7 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
         };
     };
 
-    const fetchUnusedQuestions = async ({ kpId, limit }) => {
+    const fetchUnusedQuestions = async ({ kpId, limit, questionType = null }) => {
         const lim = Math.max(0, Number(limit) || 0);
         if (!lim) return [];
         const params = [studentUserIds, Number(gradeId), Number(subjectId)];
@@ -1910,17 +1926,30 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
             params.push(Number(kpId));
             sql += ` AND q.knowledge_point_id = $${params.length}`;
         }
+        if (questionType) {
+            params.push(String(questionType));
+            sql += ` AND q.question_type = $${params.length}`;
+        }
         params.push(lim);
         sql += ` ORDER BY RANDOM() LIMIT $${params.length}`;
 
         const r = await pool.query(sql, params);
-        return (r.rows || []).map(mapQuestionRow);
+        return (r.rows || []).map(mapQuestionRow).filter(Boolean);
     };
 
     // 1) fetch unused questions from DB
     progress('searching_db', 18, 'Checking the question bank');
     const selected = [];
+    const pickBank = () => pickWithTypeQuota(uniqueByContentOptionsHash(selected), n, gridTarget);
     try {
+        // grid_in rows are rare in the bank; fetch them explicitly so the mix does not depend on random sampling.
+        if (gridTarget > 0) {
+            selected.push(...await fetchUnusedQuestions({
+                kpId: Number.isInteger(kpFilterId) ? kpFilterId : null,
+                limit: gridTarget * 3,
+                questionType: 'grid_in',
+            }));
+        }
         // Over-fetch to avoid false GPT fallback when DB has enough rows but
         // many share the same content_options_hash (or hash is null/unstable).
         const overfetch = Math.min(250, Math.max(n * 5, n + 5));
@@ -1939,9 +1968,10 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
 
         // If still not enough unique questions, retry a couple times (random ORDER BY).
         // This avoids entering GPT when the DB has enough but random sample collided.
-        let questionsOutTry = uniqueByContentOptionsHash(selected).slice(0, n);
+        let questionsOutTry = pickBank();
         let tries = 0;
-        while (questionsOutTry.length < n && tries < 2) {
+        // Only mcq shortfalls are worth re-sampling; grid_in rows were fetched exhaustively above.
+        while (questionsOutTry.length - countGridIn(questionsOutTry) < n - gridTarget && tries < 2) {
             tries++;
             if (Number.isInteger(kpFilterId)) {
                 selected.push(...await fetchUnusedQuestions({ kpId: kpFilterId, limit: overfetch }));
@@ -1953,13 +1983,13 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
             } else {
                 selected.push(...await fetchUnusedQuestions({ kpId: null, limit: overfetch }));
             }
-            questionsOutTry = uniqueByContentOptionsHash(selected).slice(0, n);
+            questionsOutTry = pickBank();
         }
     } catch (e) {
         logImportant('[dbFirstSelectAndMaybeGenerateWithGpt] fetchUnusedQuestions failed:', e && e.message ? e.message : e);
     }
 
-    let questionsOut = uniqueByContentOptionsHash(selected).slice(0, n);
+    let questionsOut = pickBank();
     if (questionsOut.length >= n) {
         progress('preparing', 88, 'Preparing selected questions');
         return { questionsOut, generatedQuestions: [], generatedLesson: null };
@@ -2057,8 +2087,10 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
     const retrieval_snippets = [];
     const gradeLevel = (student_profile && student_profile.grade_level != null) ? Number(student_profile.grade_level) : null;
     const gradeCode = (student_profile && student_profile.grade_code != null) ? String(student_profile.grade_code) : null;
-    const subjectCode = (student_profile && student_profile.subject_code != null) ? String(student_profile.subject_code) : null;
-    const question_types_plan = buildQuestionTypePlan(askN, subjectCode);
+    // Ask only for the grid_in count the bank could not supply (+1 spare for dedupe losses); rest mcq.
+    const gridMissing = Math.max(0, gridTarget - countGridIn(questionsOut));
+    const gridAsk = gridMissing > 0 ? Math.min(askN, gridMissing + 1) : 0;
+    const question_types_plan = Array.from({ length: askN }, (_, i) => (i >= askN - gridAsk ? 'grid_in' : 'mcq'));
     const userMessage = applyTemplateAll(userTpl, {
         student_profile: JSON.stringify(student_profile),
         num_questions: String(askN),
@@ -2107,10 +2139,9 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
     for (let qi = 0; qi < gen.questions.length; qi++) {
         const q = gen.questions[qi];
         if (!q || (!q.content_en && !q.content_cn)) continue;
-        const plannedType = (question_types_plan[qi] || String(q.type || 'mcq').toLowerCase()) === 'grid_in'
-            ? 'grid_in'
-            : 'mcq';
-        if (plannedType === 'grid_in') {
+        const shapeType = classifyQuestionShape(q, { extractOptions: extractBilingualOptions });
+        if (!shapeType) continue;
+        if (shapeType === 'grid_in') {
             const answerEn = (q.answer_en || '').toString().trim();
             const answerCn = (q.answer_cn || '').toString().trim();
             if (!answerEn || !answerCn) continue;
@@ -2217,10 +2248,6 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
                 q.knowledge_point_id = fallbackKpId;
             }
         }
-        const plannedType = question_types_plan[idx] || q.type || 'mcq';
-        q.type = plannedType;
-        q.question_type = plannedType;
-        if (plannedType === 'grid_in') q.options = null;
     });
 
     // Rank candidates by distance to avoidMetadataObjects (farthest first).

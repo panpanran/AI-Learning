@@ -5,7 +5,13 @@ from typing import Any
 
 from app.agents.generator import generate_mcq_batch
 from app.agents.planner import build_knowledge_point_ids_plan, plan_rationale
-from app.agents.question_type_plan import build_question_type_plan
+from app.agents.question_type_plan import (
+    build_question_type_plan,
+    classify_question_shape,
+    fill_remaining_any_type,
+    fill_type_slots,
+    stamp_type,
+)
 from app.models import DiagnosticRunRequest, DiagnosticRunResponse, QualityRunRequest
 from app.orchestrators.diagnostic import run_diagnostic_quality
 from app.workers.dedupe import (
@@ -167,26 +173,22 @@ def run_diagnostic_run(request: DiagnosticRunRequest) -> DiagnosticRunResponse:
         existing_structural_keys=set(),
     )
     dedupe_rejected = len(rejected)
+    slots, leftovers = fill_type_slots(accepted, coverage_types)
 
-    # One regenerate pass for remaining coverage slots (FS-20261024 AC-3).
-    if len(accepted) < num and plan:
-        need = num - len(accepted)
-        remaining_plan = plan[len(accepted) :]
-        regen_plan = remaining_plan + remaining_plan[: max(0, min(5, need))]
-        if not regen_plan:
-            regen_plan = remaining_plan
-        existing_hashes = {
-            q["content_options_hash"] for q in accepted if q.get("content_options_hash")
-        }
+    # One regenerate pass for empty slots, asking for each slot's KP and type (FS-20261024 AC-3).
+    empty = [i for i, s in enumerate(slots) if s is None]
+    if empty and plan:
+        extra = empty[: min(5, len(empty))]
+        regen_plan = [plan[i] for i in empty + extra]
+        regen_types = [coverage_types[i] for i in empty + extra]
+        seen = [s for s in slots if s is not None] + leftovers
+        existing_hashes = {q["content_options_hash"] for q in seen if q.get("content_options_hash")}
         existing_struct: set[str] = set()
-        for q in accepted:
+        for q in seen:
             sk = compute_metadata_structural_key(q.get("metadata"))
             if sk:
                 existing_struct.add(sk)
 
-        regen_types = coverage_types[len(accepted) : len(accepted) + len(regen_plan)]
-        if len(regen_types) < len(regen_plan):
-            regen_types = regen_types + ["mcq"] * (len(regen_plan) - len(regen_types))
         more_accepted, more_rejected, regen_result = _generate_and_dedupe(
             request=request,
             kp_list=kp_list,
@@ -197,20 +199,15 @@ def run_diagnostic_run(request: DiagnosticRunRequest) -> DiagnosticRunResponse:
             existing_hashes=existing_hashes,
             existing_structural_keys=existing_struct,
         )
-        accepted = accepted + more_accepted
+        slots, more_leftovers = fill_type_slots(more_accepted, coverage_types, slots)
+        leftovers = leftovers + more_leftovers
         dedupe_rejected += len(more_rejected)
         if not gen_result.get("lesson") and regen_result.get("lesson"):
             gen_result = {**gen_result, "lesson": regen_result.get("lesson")}
 
-    questions = accepted[:num]
+    slots = fill_remaining_any_type(slots, leftovers)
     # Do NOT fall back to raw_questions — that re-introduces near-duplicates.
-    questions = align_questions_to_plan(questions, plan)
-    for i, q in enumerate(questions):
-        t = coverage_types[i] if i < len(coverage_types) else "mcq"
-        q["type"] = t
-        q["question_type"] = t
-        if t == "grid_in":
-            q["options"] = None
+    questions = align_questions_to_plan([s for s in slots if s is not None], plan)
 
     quality = run_diagnostic_quality(
         QualityRunRequest(
@@ -225,13 +222,17 @@ def run_diagnostic_run(request: DiagnosticRunRequest) -> DiagnosticRunResponse:
         )
     )
 
-    final_questions = align_questions_to_plan(quality.questions or questions, plan)
-    for i, q in enumerate(final_questions):
-        t = coverage_types[i] if i < len(coverage_types) else str(q.get("type") or "mcq")
-        q["type"] = t
-        q["question_type"] = t
-        if t == "grid_in":
-            q["options"] = None
+    refined = align_questions_to_plan(quality.questions or questions, plan)
+    final_questions: list[dict[str, Any]] = []
+    for i, q in enumerate(refined):
+        original = questions[i] if i < len(questions) else None
+        t = classify_question_shape(q)
+        # A refine that changes the item's shape (e.g. adds choices to a grid-in) is discarded.
+        if original is not None and t != classify_question_shape(original):
+            q, t = original, classify_question_shape(original)
+        if t is None:
+            continue
+        final_questions.append(stamp_type(q, t))
     persisted_ids: list[int | None] = []
     if request.persist and request.grade_id and request.subject_id:
         updated: list[dict[str, Any]] = []

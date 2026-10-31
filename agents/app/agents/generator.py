@@ -8,6 +8,7 @@ from openai import OpenAI
 
 from app.config import OPENAI_API_KEY, OPENAI_MODEL
 from app.prompts.diagnostic import build_user_prompt, get_system_prompt
+from app.agents.question_type_plan import classify_question_shape
 from app.samples import extract_bilingual_options
 
 
@@ -65,19 +66,15 @@ def _normalize_question(
     plan: list[int],
     allowed_ids: set[int],
     fallback_kp_id: int | None,
-    type_plan: list[str] | None = None,
 ) -> dict[str, Any] | None:
     q = _coerce_question_shape(q if isinstance(q, dict) else {})
     if not q or not (q.get("content_en") or q.get("content_cn")):
         return None
 
-    planned_type = "mcq"
-    if type_plan and index < len(type_plan):
-        planned_type = str(type_plan[index] or "mcq").lower()
-    elif str(q.get("type") or "").lower() == "grid_in":
-        planned_type = "grid_in"
-    if planned_type not in ("mcq", "grid_in"):
-        planned_type = "mcq"
+    # The type plan only steers the prompt; the item's own shape decides its type.
+    planned_type = classify_question_shape(q)
+    if planned_type is None:
+        return None
 
     answer_en = str(q.get("answer_en") or "").strip()
     answer_cn = str(q.get("answer_cn") or "").strip()
@@ -193,9 +190,7 @@ def generate_mcq_batch(
 
     questions = []
     for idx, q in enumerate(parsed["questions"]):
-        normalized = _normalize_question(
-            q, idx, knowledge_point_ids_plan, allowed_ids, fallback_kp_id, type_plan
-        )
+        normalized = _normalize_question(q, idx, knowledge_point_ids_plan, allowed_ids, fallback_kp_id)
         if normalized:
             questions.append(normalized)
 
