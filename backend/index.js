@@ -1903,6 +1903,7 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
             explanation_cn: row.explanation_cn != null ? String(row.explanation_cn) : '',
             explanation_en: row.explanation_en != null ? String(row.explanation_en) : '',
             knowledge_point_id: kpId,
+            metadata: row.metadata != null ? row.metadata : null,
         };
     };
 
@@ -1911,7 +1912,7 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
         if (!lim) return [];
         const params = [studentUserIds, Number(gradeId), Number(subjectId)];
         let sql =
-            `SELECT id, content_cn, content_en, options, content_options_hash, answer_cn, answer_en, explanation_cn, explanation_en, knowledge_point_id, question_type
+            `SELECT id, content_cn, content_en, options, content_options_hash, answer_cn, answer_en, explanation_cn, explanation_en, knowledge_point_id, question_type, metadata
              FROM questions q
              WHERE 1=1
                AND q.grade_id = $2

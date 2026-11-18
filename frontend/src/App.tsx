@@ -8,7 +8,9 @@ import API, { SESSION_EXPIRED_FLAG } from './api'
 import MenuBar from './MenuBar'
 import HistoryPage from './HistoryPage'
 import QuestionChart from './QuestionChart'
+import QuestionFigure from './QuestionFigure'
 import { parseQuestionChart, displayQuestionStem } from './parseQuestionChart'
+import { parseQuestionFigure } from './parseQuestionFigure'
 import GenerationProgressBar from './GenerationProgressBar'
 import { beginGenerationProgress, type GenerationProgressState } from './generationProgress'
 import './index.css'
@@ -733,6 +735,7 @@ function App() {
                                                             />
                                                         </div>
                                                         <QuestionChart spec={parseQuestionChart(q, lang)} />
+                                                        <QuestionFigure spec={parseQuestionFigure(q.metadata)} />
                                                         {!gridIn && options.length > 0 && (
                                                             <div style={{ marginTop: 8 }}>
                                                                 {options.map((opt: any, i: number) => (

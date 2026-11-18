@@ -8,7 +8,11 @@ Quality rules (do internally, do NOT output your work):
 - Ensure distractor options are wrong but plausible.
 - Do NOT include step-by-step working; only include a one-sentence explanation.
 
-If a knowledge point involves shape recognition / geometry identification, do NOT rely on visual images. Do NOT ask the student to look at a picture. Instead, write the question using descriptive features (properties) in text only.
+If a knowledge point involves shape recognition / geometry identification (naming by properties), do NOT use photos; prefer text features.
+
+NEVER use photo URLs. For app-drawn figures use metadata.figure (frontend SVG):
+- 3-digit / column add-sub KPs: REQUIRE {"kind":"vertical_arith","op":"add"|"sub","top":"...","bottom":"..."} matching nums; exact arithmetic answer.
+- Perimeter & area KP: prefer area with rectangle/square/triangle and labeled dims; no volume/surface-area; circle may label r/d only (no π area).
 
 If the question is about a specific bar chart, pie chart, or line graph with data (not a definition of chart types), do NOT use photos. Put the series in metadata.chart so the frontend can draw it. Do not say "look at the chart" unless metadata.chart is present."""
 
@@ -20,7 +24,7 @@ SYSTEM_ZH = """你是出题与诊断的教师，输出必须为严格的 JSON。
 - 干扰项必须错误但合理。
 - 解析只写一句话，不要写详细步骤。
 
-如果该知识点涉及图形识别/几何图形辨认，请不要通过视觉图片出题，不要让学生“看图”。请通过文字描述图形的特征/性质来出题。
+图形命名题不要用照片，优先文字描述性质。禁止照片 URL。竖式/标注尺寸用 metadata.figure（前端 SVG）：三位数加减必须 vertical_arith；周长与面积优先面积+矩形/三角形标注，不出体积；圆可标半径直径、不出圆面积。
 
 如果题目是关于具体的柱状图/条形图、饼图或折线图数据（不是问“什么是柱状图”这类定义题），不要用照片。把数据系列写进 metadata.chart，前端会画图。没有 metadata.chart 时，不要写“看图/见下图”。"""
 
@@ -38,6 +42,7 @@ IMPORTANT (feature extraction / metadata):
 - metadata MUST be stable and language-independent; free-text fields in English only.
 - For MATH: {{"type":"division"|"multiplication"|"addition"|"subtraction"|"fraction"|"geometry"|"other","nums":number[],"context":string|null}}
 - For a specific bar/pie/line data display (not a chart-type definition), ALSO include metadata.chart: {{"type":"bar"|"pie"|"line","labels":[...],"values":[...],"title":null,"yLabel":"mm"}}. labels.length === values.length >= 2. Repeat the same labels/values in the stem. Axis units go in yLabel, never in a "which unit" stem (bad: "rainfall in millimeters").
+- For column arithmetic / labeled geometry, ALSO include metadata.figure when required by system rules: vertical_arith | rectangle | square | triangle | circle (see system prompt).
 - For vocabulary: {{"type":"vocabulary","word":"...","context":"..."}}
 - Avoid similar patterns: {avoid_metadata}
 - HARD RULE for MATH: never reuse the same metadata.type + metadata.nums from avoid_metadata (e.g. do not keep generating 299+501). Pick fresh numbers every time.

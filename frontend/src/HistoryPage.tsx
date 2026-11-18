@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import API from './api'
 import QuestionChart from './QuestionChart'
+import QuestionFigure from './QuestionFigure'
 import { parseQuestionChart, displayQuestionStem } from './parseQuestionChart'
+import { parseQuestionFigure } from './parseQuestionFigure'
 
 type HistoryItem = {
     questionId?: number
@@ -168,6 +170,7 @@ export default function HistoryPage({ token }: { token: string }) {
                                         <div style={{ marginTop: 8 }}>
                                             <div><strong>{lang === 'zh' ? '题目：' : 'Q: '}</strong>{content || '-'}</div>
                                             <QuestionChart spec={parseQuestionChart(it, lang)} />
+                                            <QuestionFigure spec={parseQuestionFigure(it.metadata)} />
                                             <div style={{ marginTop: 6 }}><strong>{lang === 'zh' ? '你的答案：' : 'Your answer: '}</strong>{it.givenAnswer || '-'}</div>
                                             <div><strong>{lang === 'zh' ? '正确答案：' : 'Correct answer: '}</strong>{correctAnswer || '-'}</div>
                                             {kpLabel ? (

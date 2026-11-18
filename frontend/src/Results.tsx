@@ -4,7 +4,9 @@ import { useTranslation } from 'react-i18next'
 import API from './api'
 import TtsSpeakButton from './TtsSpeakButton'
 import QuestionChart from './QuestionChart'
+import QuestionFigure from './QuestionFigure'
 import { parseQuestionChart, displayQuestionStem } from './parseQuestionChart'
+import { parseQuestionFigure } from './parseQuestionFigure'
 
 type ResultItem = {
     questionId: number | string
@@ -112,7 +114,7 @@ function Results() {
                         answer_en: row.answer_en != null ? String(row.answer_en) : '',
                         explanation_cn: row.explanation_cn != null ? String(row.explanation_cn) : '',
                         explanation_en: row.explanation_en != null ? String(row.explanation_en) : '',
-                        metadata: row.metadata,
+                        metadata: row.metadata != null ? row.metadata : null,
                     }
                 }
                 if (!cancelled) setQuestionById(map)
@@ -336,6 +338,7 @@ function Results() {
                                                     answer_en: row?.answer_en || a.answer_en,
                                                     metadata: row?.metadata,
                                                 }, lang)} />
+                                                <QuestionFigure spec={parseQuestionFigure(row?.metadata)} />
                                             </div>
                                         ) : null}
 

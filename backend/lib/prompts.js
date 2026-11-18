@@ -10,7 +10,12 @@ Quality rules (do internally, do NOT output your work):
 - Ensure distractor options are wrong but plausible.
 - Do NOT include step-by-step working; only include a one-sentence explanation.
 
-If a knowledge point involves shape recognition / geometry identification, do NOT rely on visual images. Do NOT ask the student to look at a picture. Instead, write the question using descriptive features (properties) in text only. Example: "A shape with four right angles and four equal sides is called what?"
+If a knowledge point involves shape recognition / geometry identification (naming a shape by properties), do NOT use photos. Prefer descriptive features in text. Example: "A shape with four right angles and four equal sides is called what?"
+
+NEVER use photo URLs or external images. For app-drawn figures, put structured JSON in metadata.figure (frontend draws SVG):
+- 3-digit / column add-sub (KP names like 三位数加减（竖式） / 3-digit add/sub): REQUIRE metadata.figure = {"kind":"vertical_arith","op":"add"|"sub","top":"456","bottom":"378"} matching metadata.nums; stem may say to compute the vertical problem; answer must equal the exact result.
+- Perimeter & area KP: prefer ask=area with {"kind":"rectangle"|"square"|"triangle","length"|"base":n,"width"|"height":n,"unit":"cm","ask":"area"}; put dimensions on the figure; do NOT generate volume/surface-area items for this KP. Circle figures may label radius/diameter only (no π area).
+- Optional for other measurement items: rectangle/triangle/circle figures with labeled dims.
 
 If the question is about a specific bar chart, pie chart, or line graph with data (not a definition of chart types), do NOT use photos. Put the series in metadata.chart so the frontend can draw it. Do not say "look at the chart" unless metadata.chart is present.`,
     system_zh: `你是出题与诊断的教师，输出必须为严格的 JSON。尽量简短并可解析。
@@ -21,7 +26,11 @@ If the question is about a specific bar chart, pie chart, or line graph with dat
 - 干扰项必须错误但合理。
 - 解析只写一句话，不要写详细步骤。
 
-如果该知识点涉及图形识别/几何图形辨认，请不要通过视觉图片出题，不要让学生“看图”。请通过文字描述图形的特征/性质来出题。例如：“四个角都是直角，且四条边都相等的图形是什么？”
+图形命名/辨认题不要用照片，优先用文字描述性质。例如：“四个角都是直角，且四条边都相等的图形是什么？”
+
+禁止照片 URL。需要竖式或标注尺寸时，把结构化 JSON 写入 metadata.figure（前端画 SVG）：
+- 三位数加减（竖式）等：必须有 metadata.figure={"kind":"vertical_arith","op":"add"|"sub","top":"...","bottom":"..."}，与 nums 一致，答案为精确计算结果。
+- 周长与面积：优先面积题，用 rectangle/square/triangle 并在图上标长宽或底高；不要出体积/表面积。圆可标半径/直径，不出圆面积 π。
 
 如果题目是关于具体的柱状图/条形图、饼图或折线图数据（不是问“什么是柱状图”这类定义题），不要用照片。把数据系列写进 metadata.chart，前端会画图。没有 metadata.chart 时，不要写“看图/见下图”。`,
     user_en: `Generate a diagnostic test for this student. Inputs: {{student_profile}}.
@@ -45,6 +54,12 @@ IMPORTANT (feature extraction / metadata):
     "chart": { "type": "bar"|"pie"|"line", "labels": string[], "values": number[], "title": string|null, "yLabel": string|null }
         labels.length === values.length >= 2. Repeat the same labels and values in the stem. Put axis units in yLabel (e.g. "mm"). The frontend draws the chart with Chart.js. Do NOT write "look at the chart" without metadata.chart.
         If the question asks which unit is on the chart, put that unit ONLY on the axis (yLabel), never in content_en or content_cn. Bad: "rainfall in millimeters". Good: "Which unit is used in a bar chart showing monthly rainfall?" with yLabel "mm".
+- For column arithmetic or labeled geometry, metadata MAY/MUST (per system rules) ALSO include:
+    "figure": { "kind":"vertical_arith"|"rectangle"|"square"|"triangle"|"circle", ... }
+      vertical_arith: op add|sub, top/bottom digit strings (or nums[0], nums[1])
+      rectangle/square: length, width, unit, ask area|perimeter
+      triangle: base, height, unit, ask area
+      circle: radius and/or diameter, unit (no area formula)
 - For NON-math questions, metadata can be any stable JSON object (fields may differ by subject).
 - For vocabulary-style questions, prefer this stable shape (all free-text values in English):
         {"type":"vocabulary","word":"apple","context":"fruit"}
@@ -85,6 +100,7 @@ The plan is an array of integers with length {{num_questions}}. For question i (
     "chart": { "type": "bar"|"pie"|"line", "labels": string[], "values": number[], "title": string|null, "yLabel": string|null }
         labels.length === values.length >= 2。题干里重复同一组 labels/values。坐标轴单位写在 yLabel（例如 "mm"）。前端会用 Chart.js 画图。没有 metadata.chart 时不要写“看图”。
         若题目问的是单位，单位只能出现在图的坐标轴上，不能写进题干。错误："rainfall in millimeters"。正确："条形图显示每月降雨量，单位是什么？" 且 yLabel 为 "mm"。
+- 竖式或标注几何时，按系统规则在 metadata 中加 figure：vertical_arith / rectangle / square / triangle / circle（字段见系统提示）。
 - 非数学题的 metadata 可以是任意稳定的 JSON 对象（不同学科字段可以不一样）。
 - 如果是“词汇/概念类”题目，建议使用这种稳定形状（自由文本全英文）：
         {"type":"vocabulary","word":"apple","context":"fruit"}
