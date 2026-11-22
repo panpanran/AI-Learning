@@ -4,7 +4,13 @@ import uuid
 from typing import Any
 
 from app.agents.generator import generate_mcq_batch
-from app.agents.planner import build_knowledge_point_ids_plan, plan_rationale
+from app.agents.planner import (
+    build_knowledge_point_ids_plan,
+    ensure_figure_coverage_in_plan,
+    plan_rationale,
+    should_force_figure_coverage,
+)
+from app.workers.question_figure import stamp_figures_on_questions
 from app.agents.question_type_plan import (
     build_question_type_plan,
     classify_question_shape,
@@ -34,6 +40,7 @@ def build_coverage_and_gen_plan(
     ask_n: int,
     *,
     kp_usage_counts: dict[int, int] | None = None,
+    force_figure_coverage: bool = False,
 ) -> tuple[list[int], list[int]]:
     """Return (coverage_plan of len num, gen_plan = coverage + extras).
 
@@ -41,6 +48,9 @@ def build_coverage_and_gen_plan(
     independent shuffle of length ask_n (FS-20261024 AC-1).
     """
     coverage = build_knowledge_point_ids_plan(kp_list, num, kp_usage_counts=kp_usage_counts)
+    coverage = ensure_figure_coverage_in_plan(
+        coverage, kp_list, enabled=force_figure_coverage
+    )
     extra_n = max(0, ask_n - num)
     if extra_n <= 0:
         return coverage, list(coverage)
@@ -140,8 +150,16 @@ def run_diagnostic_run(request: DiagnosticRunRequest) -> DiagnosticRunResponse:
     if avoid_metadata:
         ask_n = num + 10
 
+    force_figs = should_force_figure_coverage(
+        subject_code=request.subject_code,
+        student_profile=request.student_profile,
+    )
     plan, gen_plan = build_coverage_and_gen_plan(
-        kp_list, num, ask_n, kp_usage_counts=usage_counts or None
+        kp_list,
+        num,
+        ask_n,
+        kp_usage_counts=usage_counts or None,
+        force_figure_coverage=force_figs,
     )
     rationale = plan_rationale(plan, kp_list)
 
@@ -233,6 +251,7 @@ def run_diagnostic_run(request: DiagnosticRunRequest) -> DiagnosticRunResponse:
         if t is None:
             continue
         final_questions.append(stamp_type(q, t))
+    final_questions = stamp_figures_on_questions(final_questions, kp_list)
     persisted_ids: list[int | None] = []
     if request.persist and request.grade_id and request.subject_id:
         updated: list[dict[str, Any]] = []

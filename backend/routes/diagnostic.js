@@ -7,7 +7,12 @@ const { buildRagasSamples } = require('../lib/ragasSamples');
 const { queueRagasAudit } = require('../lib/ragasAuditor');
 const { queueDiagnosticLangWatchEvaluations } = require('../lib/langwatchReporter');
 const { loadFeedbackContextForPrompt } = require('../lib/feedbackStore');
-const { buildKnowledgePointIdsPlan } = require('../lib/knowledgePointPlanner');
+const {
+    buildKnowledgePointIdsPlan,
+    ensureFigureCoverageInPlan,
+    shouldForceFigureCoverage,
+} = require('../lib/knowledgePointPlanner');
+const { ensureQuestionFigure } = require('../lib/questionFigure');
 const { isAgentsDiagnosticRunEnabled, runAgentsDiagnosticRun } = require('../lib/agentClient');
 const {
     buildQuestionTypePlan,
@@ -15,6 +20,24 @@ const {
     classifyQuestionShape,
     orderByTypePlan,
 } = require('../lib/questionTypePlan');
+
+function kpByIdMap(kpList) {
+    const m = new Map();
+    for (const kp of (Array.isArray(kpList) ? kpList : [])) {
+        if (kp && kp.id != null) m.set(Number(kp.id), kp);
+    }
+    return m;
+}
+
+/** Attach/synthesize metadata.figure for column-± and area items (FS-20261119). */
+function stampFiguresOnQuestions(questions, kpList) {
+    const byId = kpByIdMap(kpList);
+    return (Array.isArray(questions) ? questions : []).map((q) => {
+        if (!q || typeof q !== 'object') return q;
+        const kpId = q.knowledge_point_id != null ? Number(q.knowledge_point_id) : null;
+        return ensureQuestionFigure(q, { kpRow: Number.isInteger(kpId) ? byId.get(kpId) : null });
+    });
+}
 
 /**
  * Append Ragas-compatible evaluation records to ragas/buffer.jsonl (non-blocking).
@@ -298,15 +321,23 @@ function registerDiagnosticRoutes({ app, deps }) {
                 allowedKnowledgePointIds = new Set(knowledgePointsForPrompt.map(k => k.id));
             }
 
-            const buildPlan = (knowledgePoints, desiredCount) => buildKnowledgePointIdsPlan({
-                pool,
-                knowledgePoints,
-                desiredCount,
-                studentUserIds,
-                gradeId: useGradeId,
-                subjectId: useSubjectId,
-                useDb,
+            const forceFigureCoverage = shouldForceFigureCoverage({
+                subjectCode,
+                gradeCode,
+                gradeLevel,
             });
+            const buildPlan = async (knowledgePoints, desiredCount) => {
+                const plan = await buildKnowledgePointIdsPlan({
+                    pool,
+                    knowledgePoints,
+                    desiredCount,
+                    studentUserIds,
+                    gradeId: useGradeId,
+                    subjectId: useSubjectId,
+                    useDb,
+                });
+                return ensureFigureCoverageInPlan(plan, knowledgePoints, { enabled: forceFigureCoverage });
+            };
 
             const knowledgePointIdsPlanForNumQuestions = await buildPlan(knowledgePointsForPrompt, numQuestions);
             const questionTypesPlan = buildQuestionTypePlan(numQuestions, subjectCode);
@@ -354,7 +385,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                             ? agentsResult.knowledge_point_ids_plan
                             : knowledgePointIdsPlanForNumQuestions;
                         const fallbackKpId = knowledgePointsForPrompt[0] ? Number(knowledgePointsForPrompt[0].id) : 1;
-                        const genQuestions = agentsResult.questions.map((q, idx) => {
+                        let genQuestions = agentsResult.questions.map((q, idx) => {
                             const out = q && typeof q === 'object' ? { ...q } : {};
                             const planned = planFromAgents[idx];
                             if (Number.isInteger(planned) && (!allowedKnowledgePointIds.size || allowedKnowledgePointIds.has(planned))) {
@@ -370,6 +401,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                             out.question_type = shapeType;
                             return out;
                         });
+                        genQuestions = stampFiguresOnQuestions(genQuestions, knowledgePointsForPrompt);
                         setProgress('evaluating', 94, 'Scheduling quality evaluation');
                         reportDiagnosticQuality(genQuestions, knowledgePointsForPrompt, useLang, {
                             userId: user.id,
@@ -529,6 +561,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                         q.question_type = shapeType;
                     });
                     gen.questions = orderByTypePlan(gen.questions, questionTypesPlan);
+                    gen.questions = stampFiguresOnQuestions(gen.questions, knowledgePointsForPrompt);
                 }
 
                 diagLog('[diagnostic] returning in-memory diagnostic result');
@@ -1004,6 +1037,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                 const lessonTitle = useLang === 'zh' ? lessonBilingual.title_cn : lessonBilingual.title_en;
                 const lessonExplanation = useLang === 'zh' ? lessonBilingual.explanation_cn : lessonBilingual.explanation_en;
 
+                questionsOut = stampFiguresOnQuestions(questionsOut, knowledgePointsForPrompt);
                 setProgress('evaluating', 96, 'Scheduling quality evaluation');
                 reportDiagnosticQuality(questionsOut, knowledgePointsForPrompt, useLang, {
                     userId: user.id,
@@ -1044,6 +1078,7 @@ function registerDiagnosticRoutes({ app, deps }) {
             }
 
             questionsOut = orderByTypePlan(questionsOut, questionTypesPlan);
+            questionsOut = stampFiguresOnQuestions(questionsOut, knowledgePointsForPrompt);
             const lesson = {
                 title: `${gradeDisplayName} ${subjectDisplayName} ${useLang === 'zh' ? '诊断测试' : 'Diagnostic Test'}`.trim(),
                 explanation: useLang === 'zh' ? lessonBilingual.explanation_cn : lessonBilingual.explanation_en,

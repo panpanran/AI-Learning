@@ -79,6 +79,62 @@ function shuffleIds(ids) {
     return ordered;
 }
 
+function kpBlob(kp) {
+    if (!kp) return '';
+    return `${kp.name_cn || ''} ${kp.name_en || ''} ${kp.name || ''}`;
+}
+
+function isFigureCoverageKp(kp) {
+    const blob = kpBlob(kp);
+    if (!blob) return false;
+    // Do NOT match bare "竖式/规范" algorithm KPs — only the dedicated column ± KP.
+    if (/三位数加减/.test(blob)) return true;
+    if (/three-digit.*(add|sub)|3-digit add\/sub|column.*(add|sub)/i.test(blob)) return true;
+    if (/周长与面积|perimeter\s*&\s*area|perimeter and area/i.test(blob)) return true;
+    return false;
+}
+
+/**
+ * For math G3/G4 packs: guarantee ≥1 plan slot uses a column-± or perimeter/area KP
+ * when those KPs exist in the active pool.
+ */
+function ensureFigureCoverageInPlan(plan, knowledgePoints, { enabled = true } = {}) {
+    if (!enabled) return Array.isArray(plan) ? plan.slice() : [];
+    const out = Array.isArray(plan) ? plan.map((x) => Number(x)).filter((x) => Number.isInteger(x)) : [];
+    if (!out.length) return out;
+
+    const byId = new Map();
+    for (const kp of (Array.isArray(knowledgePoints) ? knowledgePoints : [])) {
+        if (kp && kp.id != null) byId.set(Number(kp.id), kp);
+    }
+
+    const already = out.some((id) => isFigureCoverageKp(byId.get(id)));
+    if (already) return out;
+
+    const targets = [];
+    for (const kp of byId.values()) {
+        if (isFigureCoverageKp(kp)) targets.push(Number(kp.id));
+    }
+    if (!targets.length) return out;
+
+    const pick = targets[crypto.randomInt(0, targets.length)];
+    // Replace last slot so earlier least-practiced picks stay intact when history-weighted.
+    out[out.length - 1] = pick;
+    return out;
+}
+
+function shouldForceFigureCoverage({ subjectCode, gradeCode, gradeLevel } = {}) {
+    const subj = String(subjectCode || '').toLowerCase();
+    if (subj !== 'math' && subj !== 'mathematics') return false;
+    const code = String(gradeCode || '').toUpperCase();
+    if (code === 'G3' || code === 'G4' || code === '3' || code === '4') return true;
+    const lvl = Number(gradeLevel);
+    return lvl === 3 || lvl === 4;
+}
+
 module.exports = {
     buildKnowledgePointIdsPlan,
+    ensureFigureCoverageInPlan,
+    isFigureCoverageKp,
+    shouldForceFigureCoverage,
 };

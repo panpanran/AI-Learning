@@ -472,6 +472,7 @@ const {
     classifyQuestionShape,
     pickWithTypeQuota,
 } = require('./lib/questionTypePlan');
+const { ensureQuestionFigure } = require('./lib/questionFigure');
 
 // Postgres support (optional).
 const { Pool } = require('pg');
@@ -1544,14 +1545,25 @@ function normalizeQuestionMetadata(metadata) {
     if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
 
     // Preferred compact math metadata shape:
-    // { type: string, nums: number[], context: string|null }
+    // { type: string, nums: number[], context: string|null, figure?: object }
     try {
         const t = (metadata.type != null) ? String(metadata.type).trim() : '';
         const numsRaw = metadata.nums;
         const nums = Array.isArray(numsRaw) ? numsRaw.map(x => Number(x)).filter(x => Number.isFinite(x)) : [];
         const ctx = (metadata.context == null) ? null : String(metadata.context).trim();
         if (t && nums.length) {
-            return { type: t, nums, context: (ctx === '' ? null : ctx) };
+            const out = { type: t, nums, context: (ctx === '' ? null : ctx) };
+            // FS-20261119: preserve diagram payload (was previously dropped).
+            if (metadata.figure && typeof metadata.figure === 'object' && !Array.isArray(metadata.figure)) {
+                out.figure = normalizeMetadataValue(metadata.figure);
+            }
+            if (metadata.unit != null && String(metadata.unit).trim() !== '') {
+                out.unit = String(metadata.unit).trim();
+            }
+            if (metadata.op === '+' || metadata.op === '-') {
+                out.op = metadata.op;
+            }
+            return out;
         }
     } catch {
         // fall through
@@ -1854,6 +1866,18 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
         return { error: { status: 400, body: { error: 'promptCtx.student_profile required' } } };
     }
 
+    const kpRowByIdForSelect = new Map();
+    for (const kp of knowledgePointsForPrompt) {
+        if (kp && kp.id != null) kpRowByIdForSelect.set(Number(kp.id), kp);
+    }
+    const stampFigures = (qs) => (Array.isArray(qs) ? qs : []).map((q) => {
+        if (!q || typeof q !== 'object') return q;
+        const kid = q.knowledge_point_id != null ? Number(q.knowledge_point_id) : null;
+        return ensureQuestionFigure(q, {
+            kpRow: Number.isInteger(kid) ? kpRowByIdForSelect.get(kid) : null,
+        });
+    });
+
     const kpFilterId = (knowledgePointId != null ? Number(knowledgePointId) : null);
     const avoidKpId = (avoidMetadataKnowledgePointId != null ? Number(avoidMetadataKnowledgePointId) : null);
     const allowedSet = (allowedKnowledgePointIds instanceof Set) ? allowedKnowledgePointIds : new Set();
@@ -1990,7 +2014,7 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
         logImportant('[dbFirstSelectAndMaybeGenerateWithGpt] fetchUnusedQuestions failed:', e && e.message ? e.message : e);
     }
 
-    let questionsOut = pickBank();
+    let questionsOut = stampFigures(pickBank());
     if (questionsOut.length >= n) {
         progress('preparing', 88, 'Preparing selected questions');
         return { questionsOut, generatedQuestions: [], generatedLesson: null };
@@ -2235,6 +2259,10 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
 
     // Enforce required knowledge_point_id distribution using the plan (by question index).
     const fallbackKpId = knowledgePointsForPrompt[0] ? Number(knowledgePointsForPrompt[0].id) : null;
+    const kpRowById = new Map();
+    for (const kp of (Array.isArray(knowledgePointsForPrompt) ? knowledgePointsForPrompt : [])) {
+        if (kp && kp.id != null) kpRowById.set(Number(kp.id), kp);
+    }
     accepted.forEach((q, idx) => {
         const planned = knowledge_point_ids_plan[idx];
         if (Number.isInteger(planned) && (!allowedSet.size || allowedSet.has(planned))) {
@@ -2249,6 +2277,11 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
                 q.knowledge_point_id = fallbackKpId;
             }
         }
+        ensureQuestionFigure(q, {
+            kpRow: Number.isInteger(Number(q.knowledge_point_id))
+                ? kpRowById.get(Number(q.knowledge_point_id))
+                : null,
+        });
     });
 
     // Rank candidates by distance to avoidMetadataObjects (farthest first).
@@ -2333,7 +2366,7 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
     }
 
     return {
-        questionsOut,
+        questionsOut: stampFigures(questionsOut),
         generatedQuestions: acceptedForInsert,
         generatedLesson: (gen && gen.lesson) ? gen.lesson : null,
     };

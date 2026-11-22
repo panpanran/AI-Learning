@@ -191,7 +191,7 @@ cd frontend; npx vitest run src/parseQuestionFigure.test.ts; npm run build
 **Known limits / deltas:**
 - Primary student grade is G3; G4 KP seeded for later.
 - Circle area (π) deferred.
-- No hard planner quota yet (new KP appears via normal active-KP shuffle / weak-score focus).
+- Hard planner quota + server figure synthesize: **FS-20261119-math-figure-quota** (Done).
 - Legacy text-only ±/area bank items not bulk-rewritten with figures.
 
 ## 11. Evidence
@@ -204,7 +204,7 @@ cd frontend; npx vitest run src/parseQuestionFigure.test.ts; npm run build
 
 - Circle area (π) curriculum + figure ask=area  
 - Alt text / TTS description of figures  
-- Planner hard quota (e.g. ≥1 area or ≥1 column-± per N=5 pack)  
+- ~~Planner hard quota~~ → FS-20261119  
 - Backfill regenerate legacy add/sub text-only items with figures  
 - PO curriculum updates as son progresses beyond G3 focus  
 

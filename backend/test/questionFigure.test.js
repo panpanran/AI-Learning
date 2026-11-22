@@ -1,0 +1,100 @@
+'use strict';
+
+const {
+    ensureQuestionFigure,
+    parseFigure,
+} = require('../lib/questionFigure');
+const {
+    ensureFigureCoverageInPlan,
+    isFigureCoverageKp,
+    shouldForceFigureCoverage,
+} = require('../lib/knowledgePointPlanner');
+
+describe('questionFigure', () => {
+    it('synthesizes vertical_arith for addition without figure (AC-2)', () => {
+        const q = {
+            knowledge_point_id: 4312,
+            metadata: { type: 'addition', nums: [256, 178] },
+        };
+        ensureQuestionFigure(q, {
+            kpRow: { id: 4312, name_cn: '三位数加减（竖式）', name_en: 'Three-digit add/sub (column)' },
+        });
+        expect(q.metadata.figure.kind).toBe('vertical_arith');
+        expect(q.metadata.figure.top).toBe(256);
+        expect(q.metadata.figure.bottom).toBe(178);
+        expect(q.metadata.figure.op).toBe('+');
+    });
+
+    it('synthesizes rectangle for perimeter/area KP (AC-3)', () => {
+        const q = {
+            knowledge_point_id: 99,
+            metadata: { type: 'geometry', nums: [8, 5], unit: 'cm' },
+        };
+        ensureQuestionFigure(q, {
+            kpRow: { id: 99, name_cn: '周长与面积：基础', name_en: 'Perimeter & area: basics' },
+        });
+        expect(q.metadata.figure.kind).toBe('rectangle');
+        expect(q.metadata.figure.length).toBe(8);
+        expect(q.metadata.figure.width).toBe(5);
+    });
+
+    it('preserves an existing valid figure (AC-4)', () => {
+        const fig = { kind: 'triangle', base: 6, height: 4, unit: 'cm' };
+        const q = { metadata: { type: 'geometry', nums: [6, 4], figure: fig } };
+        ensureQuestionFigure(q, {
+            kpRow: { name_cn: '周长与面积：基础', name_en: 'Perimeter & area' },
+        });
+        expect(q.metadata.figure.kind).toBe('triangle');
+        expect(q.metadata.figure.base).toBe(6);
+    });
+
+    it('parseFigure rejects incomplete vertical', () => {
+        expect(parseFigure({ kind: 'vertical_arith', top: 1, op: '+' })).toBeNull();
+    });
+});
+
+describe('ensureFigureCoverageInPlan', () => {
+    const kps = [
+        { id: 1, name_cn: '乘法', name_en: 'Multiplication' },
+        { id: 2, name_cn: '除法', name_en: 'Division' },
+        { id: 3, name_cn: '分数', name_en: 'Fractions' },
+        { id: 4312, name_cn: '三位数加减（竖式）', name_en: 'Three-digit add/sub (column)' },
+        { id: 99, name_cn: '周长与面积：基础', name_en: 'Perimeter & area: basics' },
+    ];
+
+    it('injects a coverage KP when plan misses both (AC-1)', () => {
+        const plan = ensureFigureCoverageInPlan([1, 2, 3, 1, 2], kps, { enabled: true });
+        expect(plan).toHaveLength(5);
+        const covered = plan.some((id) => isFigureCoverageKp(kps.find((k) => k.id === id)));
+        expect(covered).toBe(true);
+        expect([4312, 99]).toContain(plan[plan.length - 1]);
+    });
+
+    it('leaves plan unchanged when already covered', () => {
+        const plan = ensureFigureCoverageInPlan([1, 4312, 3, 2, 1], kps, { enabled: true });
+        expect(plan).toEqual([1, 4312, 3, 2, 1]);
+    });
+
+    it('no-ops when disabled', () => {
+        const plan = ensureFigureCoverageInPlan([1, 2, 3, 1, 2], kps, { enabled: false });
+        expect(plan).toEqual([1, 2, 3, 1, 2]);
+    });
+
+    it('does not treat bare 竖式/规范 algorithm KPs as figure coverage', () => {
+        expect(isFigureCoverageKp({ name_cn: '加减算理与算法：竖式/规范', name_en: 'algorithms' })).toBe(false);
+        expect(isFigureCoverageKp({ name_cn: '三位数加减（竖式）', name_en: '3-digit add/sub (column)' })).toBe(true);
+        const plan = ensureFigureCoverageInPlan(
+            [1, 2, 3, 1, 2],
+            [...kps, { id: 761, name_cn: '加减算理与算法：竖式/规范', name_en: 'algorithms' }],
+            { enabled: true }
+        );
+        expect([4312, 99]).toContain(plan[plan.length - 1]);
+    });
+
+    it('shouldForceFigureCoverage only for math G3/G4', () => {
+        expect(shouldForceFigureCoverage({ subjectCode: 'math', gradeCode: 'G3' })).toBe(true);
+        expect(shouldForceFigureCoverage({ subjectCode: 'math', gradeLevel: 4 })).toBe(true);
+        expect(shouldForceFigureCoverage({ subjectCode: 'math', gradeCode: 'G5' })).toBe(false);
+        expect(shouldForceFigureCoverage({ subjectCode: 'english', gradeCode: 'G3' })).toBe(false);
+    });
+});
