@@ -31,6 +31,11 @@ SEED_LINTS: list[dict[str, str]] = [
         "scope": "math:G3-G4",
         "source": "seed",
     },
+    {
+        "rule": "Never ask what mental strategy, estimate, or rounding method to use. Ask for the exact numeric result, including on algorithm and 口算 knowledge points.",
+        "scope": "math",
+        "source": "seed",
+    },
 ]
 
 _SKIP_COMMENT = re.compile(r"^\s*$")

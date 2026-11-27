@@ -13,6 +13,7 @@ from app.agents.planner import (
     should_force_figure_coverage,
 )
 from app.workers.question_figure import stamp_figures_on_questions
+from app.workers.stem_policy import drop_mental_strategy_questions
 from app.agents.question_type_plan import (
     build_question_type_plan,
     classify_question_shape,
@@ -268,6 +269,7 @@ def run_diagnostic_run(request: DiagnosticRunRequest) -> DiagnosticRunResponse:
         if t is None:
             continue
         final_questions.append(stamp_type(q, t))
+    final_questions = drop_mental_strategy_questions(final_questions)
     final_questions = stamp_figures_on_questions(final_questions, kp_list, forms)
     persisted_ids: list[int | None] = []
     if request.persist and request.grade_id and request.subject_id:

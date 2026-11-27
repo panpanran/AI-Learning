@@ -1916,7 +1916,7 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
         }
 
         const qType = rowType;
-        return {
+        const mapped = {
             id: row.id != null ? Number(row.id) : null,
             type: qType,
             question_type: qType,
@@ -1931,6 +1931,9 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
             knowledge_point_id: kpId,
             metadata: row.metadata != null ? row.metadata : null,
         };
+        const { isMentalStrategyQuestion } = require('./lib/stemPolicy');
+        if (isMentalStrategyQuestion(mapped)) return null;
+        return mapped;
     };
 
     const fetchUnusedQuestions = async ({ kpId, limit, questionType = null }) => {

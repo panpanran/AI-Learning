@@ -9,7 +9,7 @@ Quality rules (do internally, do NOT output your work):
 - Ensure the chosen correctAnswer is actually correct, and appears in the options exactly once.
 - Ensure distractor options are wrong but plausible.
 - Do NOT include step-by-step working; only include a one-sentence explanation.
-- Estimation / mental-strategy ban (unless the assigned knowledge point name/description itself is estimation / 估算 / rounding): do NOT make the primary task "estimate", "round to the nearest ten/hundred", "approximate", or "mental strategy". Ask for the exact answer. Do not set metadata.context to estimation/rounding for non-estimation KPs.
+- NEVER ask for a mental strategy, estimate, rounding method, or "how to add quickly". This includes algorithm / 算理 / 口算 KPs. The stem must ask for the exact numeric result (for example "What is 29 + 31?"), not "What is the mental strategy to add 29 + 31?". Do not set metadata.context to estimation, rounding, or mental strategy.
 
 If a knowledge point involves shape recognition / geometry identification (naming a shape by properties), do NOT use photos. Prefer descriptive features in text. Example: "A shape with four right angles and four equal sides is called what?"
 
@@ -26,7 +26,7 @@ If the question is about a specific bar chart, pie chart, or line graph with dat
 - 确保正确答案真的正确，且在选项中只出现一次。
 - 干扰项必须错误但合理。
 - 解析只写一句话，不要写详细步骤。
-- 禁止估算题（除非该题对应的知识点名称/描述本身就是估算/四舍五入）：不要把“估算”“四舍五入到十位/百位”“近似”“mental strategy”作为主要任务；要求精确答案。非估算知识点不要把 metadata.context 写成 estimation/rounding。
+- 禁止估算、四舍五入、心算策略、口算技巧题。算理/算法/口算知识点也一样：必须问精确得数（例如“29+31等于多少？”），不要问“用什么心算方法快速计算 29+31”。不要把 metadata.context 写成 estimation、rounding 或 mental strategy。
 
 图形命名/辨认题不要用照片，优先用文字描述性质。例如：“四个角都是直角，且四条边都相等的图形是什么？”
 

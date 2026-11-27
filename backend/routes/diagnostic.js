@@ -16,6 +16,7 @@ const {
 const { ensureQuestionFigure } = require('../lib/questionFigure');
 const { isAgentsDiagnosticRunEnabled, runAgentsDiagnosticRun } = require('../lib/agentClient');
 const { runBankFirstThenAgents } = require('../lib/diagnosticBankFirst');
+const { dropMentalStrategyQuestions } = require('../lib/stemPolicy');
 const {
     buildQuestionTypePlan,
     countGridIn,
@@ -569,6 +570,9 @@ function registerDiagnosticRoutes({ app, deps }) {
                         },
                     });
 
+                    if (bankFirst && Array.isArray(bankFirst.questions)) {
+                        bankFirst.questions = dropMentalStrategyQuestions(bankFirst.questions);
+                    }
                     if (bankFirst && Array.isArray(bankFirst.questions) && bankFirst.questions.length >= numQuestions) {
                         diagLog('[diagnostic] bank-first+agents source=', bankFirst.source,
                             'agentsCalled=', bankFirst.agentsCalled, 'askAgents=', bankFirst.askAgents);
@@ -1066,6 +1070,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                     attempt++;
                 }
 
+                questionsOut = dropMentalStrategyQuestions(questionsOut);
                 questionsOut = orderByTypePlan(questionsOut.slice(0, numQuestions), questionTypesPlan);
 
                 if (questionsOut.length < numQuestions) {
