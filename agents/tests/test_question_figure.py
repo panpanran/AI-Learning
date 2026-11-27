@@ -30,6 +30,7 @@ def test_synthesize_vertical_and_area():
     )
     assert q["metadata"]["figure"]["kind"] == "vertical_arith"
     assert q["metadata"]["figure"]["top"] == 301
+    assert q["metadata"]["figure"]["op"] == "+"
 
     q2 = ensure_question_figure(
         {"metadata": {"type": "geometry", "nums": [7, 4]}},
@@ -53,3 +54,29 @@ def test_stamp_preserves_existing():
         [{"id": 99, "name_cn": "周长与面积：基础", "name_en": "Perimeter & area"}],
     )
     assert qs[0]["metadata"]["figure"]["kind"] == "triangle"
+
+
+def test_division_and_short_numbers_drop_vertical_figure():
+    division = ensure_question_figure(
+        {
+            "metadata": {
+                "type": "division",
+                "nums": [8, 2],
+                "figure": {"kind": "vertical_arith", "top": 8, "bottom": 2, "op": "+"},
+            }
+        },
+        kp_row={"name_cn": "除法", "name_en": "Division"},
+    )
+    assert "figure" not in division["metadata"]
+
+    short_add = ensure_question_figure(
+        {"metadata": {"type": "addition", "nums": [8, 2]}},
+        kp_row={"name_cn": "三位数加减（竖式）", "name_en": "column"},
+    )
+    assert "figure" not in short_add["metadata"]
+
+    sub = ensure_question_figure(
+        {"metadata": {"type": "subtraction", "nums": [402, 178]}},
+        kp_row={"name_cn": "三位数加减（竖式）", "name_en": "column"},
+    )
+    assert sub["metadata"]["figure"]["op"] == "-"

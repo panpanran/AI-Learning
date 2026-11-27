@@ -35,6 +35,12 @@ Grade/difficulty guidance (MUST follow): {grade_guidance}
 
 You MUST generate exactly {num_questions} questions (questions.length === {num_questions}).
 Question types are pre-assigned per index: {question_types_plan} (each "mcq" or "grid_in").
+Presentation forms are pre-assigned per index: {question_forms_plan}.
+- vertical_arith: ONLY two integers from 100 to 999, metadata.type addition or subtraction, metadata.figure op "+" or "-" matching that type. Never use this form for division, multiplication, or shorter numbers.
+- area_figure: perimeter/area item with metadata.figure rectangle, square, or triangle and labeled side lengths. No vertical figure.
+- plain: no metadata.figure.
+- formula: show the formula in the stem; no vertical figure.
+- chart: include metadata.chart; no vertical figure.
 - mcq: exactly 4 options in each language; one correct answer in the options.
 - grid_in (SAT-style numeric fill): NO options; answer_cn/answer_en are the same pure numeric string (integer, decimal, fraction like 3/4, or negative). No units/words; no working steps.
 Use these retrieval_snippets for reference: {retrieval_snippets}.
@@ -55,6 +61,7 @@ Past diagnostic quality feedback (learn from this; do NOT copy questions verbati
 - avoid_patterns: known failure patterns to avoid
 - prompt_patches: extra authoring rules from prior reviews — treat these as hard constraints
 - user_reports: parent/student reports about bad answers/explanations or weak items — fix those failure modes; do not repeat the reported mistake
+- lints: durable rules collected from feedback. Treat every lint.rule as a hard constraint.
 
 Knowledge points (do NOT invent new ones): {knowledge_points}.
 Required knowledge_point_ids_plan (length {num_questions}): {knowledge_point_ids_plan}. For question i, set knowledge_point_id === plan[i].
@@ -65,6 +72,7 @@ USER_ZH = """为学生生成诊断测试。输入：{student_profile}。
 年级/难度要求（必须遵守）：{grade_guidance}
 
 你必须严格生成{num_questions}道题。题型计划：{question_types_plan}（mcq 或 grid_in）。
+呈现形式计划：{question_forms_plan}。vertical_arith 只能是 100–999 的加法或减法，竖式符号必须与运算一致，禁止用于除法/乘法/非三位数。area_figure 必须画矩形/正方形/三角形面积图。plain 不要附图。
 mcq：四选一；grid_in：无选项，只填最终数值（整数/小数/分数/负数）。可参考片段：{retrieval_snippets}。
 
 重要：每题包含稳定的 metadata（自由文本用英文）。避开高频 metadata：{avoid_metadata}。
@@ -75,6 +83,7 @@ mcq：四选一；grid_in：无选项，只填最终数值（整数/小数/分�
 - avoid_patterns：已知失败模式，需避免
 - prompt_patches：来自历史评审的额外出题规则，视为硬性约束
 - user_reports：家长/学生对错答案、错解析或差题的反馈——据此纠正同类错误，不要重复被投诉的问题
+- lints：从反馈沉淀的长期规则，每条 rule 都是硬性约束
 知识点列表：{knowledge_points}
 分配计划 knowledge_point_ids_plan：{knowledge_point_ids_plan}
 
@@ -100,6 +109,7 @@ def build_user_prompt(
     avoid_metadata: str = "[]",
     feedback_context: str = "{}",
     question_types_plan: str = "[]",
+    question_forms_plan: str = "[]",
 ) -> str:
     tpl = USER_ZH if lang == "zh" else USER_EN
     return apply_template(tpl, {
@@ -112,6 +122,7 @@ def build_user_prompt(
         "knowledge_points": knowledge_points,
         "knowledge_point_ids_plan": knowledge_point_ids_plan,
         "question_types_plan": question_types_plan,
+        "question_forms_plan": question_forms_plan,
     })
 
 

@@ -128,18 +128,32 @@ def _read_nums(meta: dict[str, Any]) -> list[float]:
     return out
 
 
+def _arith_op(meta: dict[str, Any]) -> str | None:
+    """+ or - only. Division, multiplication, and unknown types are not column ops."""
+    typ = str(meta.get("type") or "").lower().strip()
+    if typ in ("subtraction", "subtract", "sub", "-") or typ.startswith("sub"):
+        return "-"
+    if typ in ("addition", "add", "+"):
+        return "+"
+    return None
+
+
+def _is_three_digit_pair(nums: list[float]) -> bool:
+    if len(nums) < 2:
+        return False
+    for n in nums[:2]:
+        if not _finite(n) or n != int(n):
+            return False
+        if not (100 <= abs(int(n)) <= 999):
+            return False
+    return True
+
+
 def _synthesize_vertical(meta: dict[str, Any]) -> dict[str, Any] | None:
     nums = _read_nums(meta)
-    if len(nums) < 2:
+    op = _arith_op(meta)
+    if op is None or not _is_three_digit_pair(nums):
         return None
-    typ = str(meta.get("type") or "").lower()
-    op = "+"
-    if typ in ("subtraction", "subtract") or "sub" in typ:
-        op = "-"
-    elif typ in ("addition", "add"):
-        op = "+"
-    elif meta.get("op") in ("+", "-"):
-        op = str(meta.get("op"))
     out: dict[str, Any] = {
         "kind": "vertical_arith",
         "top": nums[0],
@@ -175,34 +189,59 @@ def ensure_question_figure(
     q: dict[str, Any],
     *,
     kp_row: dict[str, Any] | None = None,
+    form: str | None = None,
 ) -> dict[str, Any]:
+    """Apply the Form agent's presentation. Drop illegal vertical figures."""
     if not isinstance(q, dict):
         return q
     meta = dict(q.get("metadata") or {}) if isinstance(q.get("metadata"), dict) else {}
+    from app.agents.form_planner import FORM_AREA, FORM_PLAIN, FORM_VERTICAL, form_for_kp
+
+    chosen = form or meta.get("form") or form_for_kp(kp_row)
+    want_vertical = chosen == FORM_VERTICAL or (form is None and _kp_is_column_add_sub(kp_row))
+    want_area = chosen == FORM_AREA or (form is None and not want_vertical and _kp_is_perimeter_area(kp_row))
+
     existing = parse_figure(meta.get("figure"))
-    if existing:
-        meta["figure"] = existing
-        q["metadata"] = meta
-        return q
-
-    # Only synthesize for the dedicated KPs (not every addition/geometry item in the pack).
-    want_vertical = _kp_is_column_add_sub(kp_row)
-    want_area = _kp_is_perimeter_area(kp_row)
-
-    fig = None
     if want_vertical:
         fig = _synthesize_vertical(meta)
-    if fig is None and want_area:
-        fig = _synthesize_area(meta)
-    if fig is not None:
-        meta["figure"] = fig
-        q["metadata"] = meta
+        if fig is None and existing and existing.get("kind") == "vertical_arith":
+            # Keep a model figure only when the operation and digits are legal.
+            op = _arith_op(meta)
+            nums = _read_nums(meta) or [existing.get("top"), existing.get("bottom")]
+            if op and _is_three_digit_pair([float(n) for n in nums if n is not None]):
+                existing["op"] = op
+                fig = existing
+        if fig is not None:
+            meta["figure"] = fig
+        else:
+            meta.pop("figure", None)
+        meta["form"] = FORM_VERTICAL
+    elif want_area:
+        if existing and existing.get("kind") in ("rectangle", "square", "triangle", "circle"):
+            meta["figure"] = existing
+        else:
+            fig = _synthesize_area(meta)
+            if fig is not None:
+                meta["figure"] = fig
+            else:
+                meta.pop("figure", None)
+        meta["form"] = FORM_AREA
+    else:
+        # plain / formula / chart: never keep a column figure.
+        if existing and existing.get("kind") == "vertical_arith":
+            meta.pop("figure", None)
+        elif existing:
+            meta["figure"] = existing
+        meta["form"] = chosen if chosen else FORM_PLAIN
+
+    q["metadata"] = meta
     return q
 
 
 def stamp_figures_on_questions(
     questions: list[dict[str, Any]],
     kp_list: list[dict[str, Any]],
+    forms: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     by_id = {
         int(kp["id"]): kp
@@ -210,7 +249,8 @@ def stamp_figures_on_questions(
         if kp and kp.get("id") is not None
     }
     out: list[dict[str, Any]] = []
-    for q in questions or []:
+    form_list = list(forms or [])
+    for i, q in enumerate(questions or []):
         if not isinstance(q, dict):
             out.append(q)
             continue
@@ -219,5 +259,12 @@ def stamp_figures_on_questions(
             kid_i = int(kid) if kid is not None else None
         except (TypeError, ValueError):
             kid_i = None
-        out.append(ensure_question_figure(dict(q), kp_row=by_id.get(kid_i) if kid_i is not None else None))
+        slot_form = form_list[i] if i < len(form_list) else None
+        out.append(
+            ensure_question_figure(
+                dict(q),
+                kp_row=by_id.get(kid_i) if kid_i is not None else None,
+                form=slot_form,
+            )
+        )
     return out

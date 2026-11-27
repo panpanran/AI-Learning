@@ -84,15 +84,27 @@ function readNums(meta) {
     return nums;
 }
 
+function arithOp(meta) {
+    const type = String((meta && meta.type) || '').toLowerCase().trim();
+    if (type === 'subtraction' || type === 'subtract' || type === 'sub' || type === '-' || type.startsWith('sub')) return '-';
+    if (type === 'addition' || type === 'add' || type === '+') return '+';
+    return null;
+}
+
+function isThreeDigitPair(nums) {
+    if (!nums || nums.length < 2) return false;
+    for (const n of nums.slice(0, 2)) {
+        if (!isFiniteNum(n) || n !== Math.trunc(n)) return false;
+        const abs = Math.abs(n);
+        if (abs < 100 || abs > 999) return false;
+    }
+    return true;
+}
+
 function synthesizeVertical(meta) {
     const nums = readNums(meta);
-    if (nums.length < 2) return null;
-    const type = String(meta.type || '').toLowerCase();
-    let op = '+';
-    if (type === 'subtraction' || type === 'subtract') op = '-';
-    else if (type === 'addition' || type === 'add') op = '+';
-    else if (meta.op === '+' || meta.op === '-') op = meta.op;
-    else if (nums.length >= 2 && nums[0] > nums[1] && type.includes('sub')) op = '-';
+    const op = arithOp(meta);
+    if (!op || !isThreeDigitPair(nums)) return null;
     return {
         kind: 'vertical_arith',
         top: nums[0],
@@ -141,24 +153,44 @@ function ensureQuestionFigure(q, { kpRow = null } = {}) {
         ? { ...q.metadata }
         : {};
     const existing = parseFigure(meta.figure);
-    if (existing) {
-        meta.figure = existing;
+    const wantVertical = kpIsColumnAddSub(kpRow);
+    const wantArea = kpIsPerimeterArea(kpRow);
+
+    if (wantVertical) {
+        const fig = synthesizeVertical(meta);
+        if (fig) meta.figure = fig;
+        else if (existing && existing.kind === 'vertical_arith' && arithOp(meta) && isThreeDigitPair(readNums(meta).length >= 2 ? readNums(meta) : [existing.top, existing.bottom])) {
+            existing.op = arithOp(meta);
+            meta.figure = existing;
+        } else {
+            delete meta.figure;
+        }
+        meta.form = 'vertical_arith';
         q.metadata = meta;
         return q;
     }
 
-    // Only synthesize for the dedicated KPs (not every addition/geometry item in the pack).
-    const wantVertical = kpIsColumnAddSub(kpRow);
-    const wantArea = kpIsPerimeterArea(kpRow);
-
-    let fig = null;
-    if (wantVertical) fig = synthesizeVertical(meta);
-    if (!fig && wantArea) fig = synthesizeArea(meta);
-
-    if (fig) {
-        meta.figure = fig;
+    if (wantArea) {
+        if (existing && existing.kind !== 'vertical_arith') {
+            meta.figure = existing;
+        } else {
+            const fig = synthesizeArea(meta);
+            if (fig) meta.figure = fig;
+            else delete meta.figure;
+        }
+        meta.form = 'area_figure';
         q.metadata = meta;
+        return q;
     }
+
+    // Not a column or area KP: drop a plus-sign column drawn on division and similar items.
+    if (existing && existing.kind === 'vertical_arith') {
+        delete meta.figure;
+    } else if (existing) {
+        meta.figure = existing;
+    }
+    meta.form = 'plain';
+    q.metadata = meta;
     return q;
 }
 
@@ -169,4 +201,6 @@ module.exports = {
     kpIsPerimeterArea,
     synthesizeVertical,
     synthesizeArea,
+    arithOp,
+    isThreeDigitPair,
 };

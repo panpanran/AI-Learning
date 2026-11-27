@@ -6,6 +6,7 @@ const {
 } = require('../lib/questionFigure');
 const {
     ensureFigureCoverageInPlan,
+    ensureVerticalAndAreaInPlan,
     isFigureCoverageKp,
     shouldForceFigureCoverage,
 } = require('../lib/knowledgePointPlanner');
@@ -51,6 +52,28 @@ describe('questionFigure', () => {
     it('parseFigure rejects incomplete vertical', () => {
         expect(parseFigure({ kind: 'vertical_arith', top: 1, op: '+' })).toBeNull();
     });
+
+    it('drops a plus column on division and on non-3-digit addition', () => {
+        const division = {
+            metadata: {
+                type: 'division',
+                nums: [8, 2],
+                figure: { kind: 'vertical_arith', top: 8, bottom: 2, op: '+' },
+            },
+        };
+        ensureQuestionFigure(division, { kpRow: { name_cn: '除法', name_en: 'Division' } });
+        expect(division.metadata.figure).toBeUndefined();
+
+        const shortAdd = { metadata: { type: 'addition', nums: [8, 2] } };
+        ensureQuestionFigure(shortAdd, { kpRow: { name_cn: '三位数加减（竖式）', name_en: 'column' } });
+        expect(shortAdd.metadata.figure).toBeUndefined();
+    });
+
+    it('uses minus for 3-digit subtraction', () => {
+        const q = { metadata: { type: 'subtraction', nums: [402, 178] } };
+        ensureQuestionFigure(q, { kpRow: { name_cn: '三位数加减（竖式）', name_en: 'column' } });
+        expect(q.metadata.figure.op).toBe('-');
+    });
 });
 
 describe('ensureFigureCoverageInPlan', () => {
@@ -89,6 +112,12 @@ describe('ensureFigureCoverageInPlan', () => {
             { enabled: true }
         );
         expect([4312, 99]).toContain(plan[plan.length - 1]);
+    });
+
+    it('reserves both a column slot and an area slot', () => {
+        const plan = ensureVerticalAndAreaInPlan([1, 2, 3, 1, 2], kps, { enabled: true });
+        expect(plan).toContain(4312);
+        expect(plan).toContain(99);
     });
 
     it('shouldForceFigureCoverage only for math G3/G4', () => {

@@ -4,6 +4,8 @@ import uuid
 from typing import Any
 
 from app.agents.generator import generate_mcq_batch
+from app.agents.form_planner import extend_forms_for_extra_slots, plan_question_forms
+from app.agents.lint_collector import active_lints_for_prompt
 from app.agents.planner import (
     build_knowledge_point_ids_plan,
     ensure_figure_coverage_in_plan,
@@ -75,6 +77,7 @@ def _generate_and_dedupe(
     kp_list: list[dict[str, Any]],
     gen_plan: list[int],
     type_plan: list[str],
+    form_plan: list[str] | None,
     avoid_metadata: list[Any],
     db_structural_keys: set[str],
     existing_hashes: set[str],
@@ -92,6 +95,7 @@ def _generate_and_dedupe(
         avoid_metadata=avoid_metadata,
         feedback_context=request.feedback_context,
         question_types_plan=type_plan,
+        question_forms_plan=form_plan,
     )
     raw_questions = [ensure_content_hash(q) for q in gen_result.get("questions", [])]
     hashes = [q["content_options_hash"] for q in raw_questions if q.get("content_options_hash")]
@@ -161,7 +165,17 @@ def run_diagnostic_run(request: DiagnosticRunRequest) -> DiagnosticRunResponse:
         kp_usage_counts=usage_counts or None,
         force_figure_coverage=force_figs,
     )
+    # Form agent: one vertical slot and one area slot when both KPs exist.
+    plan, forms = plan_question_forms(
+        kp_list, plan, force_vertical_and_area=force_figs
+    )
+    gen_plan = list(plan) + list(gen_plan[len(plan) :])
+    gen_forms = extend_forms_for_extra_slots(forms, gen_plan, kp_list)
     rationale = plan_rationale(plan, kp_list)
+
+    feedback_context = dict(request.feedback_context or {})
+    feedback_context["lints"] = active_lints_for_prompt()
+    request.feedback_context = feedback_context
 
     subject_code = (
         request.subject_code
@@ -185,6 +199,7 @@ def run_diagnostic_run(request: DiagnosticRunRequest) -> DiagnosticRunResponse:
         kp_list=kp_list,
         gen_plan=gen_plan,
         type_plan=gen_types,
+        form_plan=gen_forms,
         avoid_metadata=avoid_metadata,
         db_structural_keys=db_structural_keys,
         existing_hashes=set(),
@@ -199,6 +214,7 @@ def run_diagnostic_run(request: DiagnosticRunRequest) -> DiagnosticRunResponse:
         extra = empty[: min(5, len(empty))]
         regen_plan = [plan[i] for i in empty + extra]
         regen_types = [coverage_types[i] for i in empty + extra]
+        regen_forms = [forms[i] for i in empty + extra if i < len(forms)]
         seen = [s for s in slots if s is not None] + leftovers
         existing_hashes = {q["content_options_hash"] for q in seen if q.get("content_options_hash")}
         existing_struct: set[str] = set()
@@ -212,6 +228,7 @@ def run_diagnostic_run(request: DiagnosticRunRequest) -> DiagnosticRunResponse:
             kp_list=kp_list,
             gen_plan=regen_plan,
             type_plan=regen_types,
+            form_plan=regen_forms,
             avoid_metadata=avoid_metadata,
             db_structural_keys=db_structural_keys,
             existing_hashes=existing_hashes,
@@ -251,7 +268,7 @@ def run_diagnostic_run(request: DiagnosticRunRequest) -> DiagnosticRunResponse:
         if t is None:
             continue
         final_questions.append(stamp_type(q, t))
-    final_questions = stamp_figures_on_questions(final_questions, kp_list)
+    final_questions = stamp_figures_on_questions(final_questions, kp_list, forms)
     persisted_ids: list[int | None] = []
     if request.persist and request.grade_id and request.subject_id:
         updated: list[dict[str, Any]] = []

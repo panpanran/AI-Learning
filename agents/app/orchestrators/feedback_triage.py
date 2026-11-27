@@ -11,6 +11,7 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, StateGraph
 
+from app.agents.lint_collector import lint_from_feedback, save_lints
 from app.agents.feedback_proposer import (
     can_auto_apply_llm,
     can_auto_apply_math,
@@ -212,6 +213,21 @@ def run_feedback_triage(request: FeedbackTriageRequest) -> FeedbackTriageRespons
     }
     final = get_graph().invoke(initial)
     results = final.get("results") or []
+    lints = []
+    for item in items:
+        question = item.get("question") if isinstance(item.get("question"), dict) else {}
+        lint = lint_from_feedback(
+            comment=item.get("comment"),
+            category=item.get("category"),
+            feedback_id=item.get("feedback_id"),
+            knowledge_point_id=question.get("knowledge_point_id") or item.get("knowledge_point_id"),
+            grade_id=(request.meta or {}).get("gradeId") or (request.meta or {}).get("grade_id"),
+            subject_id=(request.meta or {}).get("subjectId") or (request.meta or {}).get("subject_id"),
+        )
+        if lint:
+            lints.append(lint)
+    if lints:
+        save_lints(lints)
     return FeedbackTriageResponse(
         batch_id=str(final.get("batch_id") or batch_id),
         status=str(final.get("status") or "ok"),

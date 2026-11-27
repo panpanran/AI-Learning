@@ -123,6 +123,38 @@ function ensureFigureCoverageInPlan(plan, knowledgePoints, { enabled = true } = 
     return out;
 }
 
+/**
+ * Form-agent parity: when both column and area KPs exist, reserve one slot each.
+ * Does not replace ensureFigureCoverageInPlan (still "at least one").
+ */
+function ensureVerticalAndAreaInPlan(plan, knowledgePoints, { enabled = true } = {}) {
+    if (!enabled) return Array.isArray(plan) ? plan.slice() : [];
+    const out = Array.isArray(plan) ? plan.map((x) => Number(x)).filter((x) => Number.isInteger(x)) : [];
+    if (out.length < 2) return out;
+
+    const byId = new Map();
+    for (const kp of (Array.isArray(knowledgePoints) ? knowledgePoints : [])) {
+        if (kp && kp.id != null) byId.set(Number(kp.id), kp);
+    }
+    let verticalId = null;
+    let areaId = null;
+    for (const kp of byId.values()) {
+        const blob = kpBlob(kp);
+        if (/三位数加减/.test(blob) || /three-digit.*(add|sub)|3-digit add\/sub|column.*(add|sub)/i.test(blob)) {
+            verticalId = Number(kp.id);
+        } else if (/周长与面积|perimeter\s*&\s*area|perimeter and area/i.test(blob)) {
+            areaId = Number(kp.id);
+        }
+    }
+    const has = (id) => id != null && out.includes(id);
+    if (verticalId != null && !has(verticalId)) out[out.length - 1] = verticalId;
+    if (areaId != null && !has(areaId)) {
+        const idx = out.findIndex((id) => id !== verticalId && id !== areaId);
+        out[idx >= 0 ? idx : 0] = areaId;
+    }
+    return out;
+}
+
 function shouldForceFigureCoverage({ subjectCode, gradeCode, gradeLevel } = {}) {
     const subj = String(subjectCode || '').toLowerCase();
     if (subj !== 'math' && subj !== 'mathematics') return false;
@@ -135,6 +167,7 @@ function shouldForceFigureCoverage({ subjectCode, gradeCode, gradeLevel } = {}) 
 module.exports = {
     buildKnowledgePointIdsPlan,
     ensureFigureCoverageInPlan,
+    ensureVerticalAndAreaInPlan,
     isFigureCoverageKp,
     shouldForceFigureCoverage,
 };

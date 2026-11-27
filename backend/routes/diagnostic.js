@@ -10,10 +10,12 @@ const { loadFeedbackContextForPrompt } = require('../lib/feedbackStore');
 const {
     buildKnowledgePointIdsPlan,
     ensureFigureCoverageInPlan,
+    ensureVerticalAndAreaInPlan,
     shouldForceFigureCoverage,
 } = require('../lib/knowledgePointPlanner');
 const { ensureQuestionFigure } = require('../lib/questionFigure');
 const { isAgentsDiagnosticRunEnabled, runAgentsDiagnosticRun } = require('../lib/agentClient');
+const { runBankFirstThenAgents } = require('../lib/diagnosticBankFirst');
 const {
     buildQuestionTypePlan,
     countGridIn,
@@ -336,12 +338,63 @@ function registerDiagnosticRoutes({ app, deps }) {
                     subjectId: useSubjectId,
                     useDb,
                 });
-                return ensureFigureCoverageInPlan(plan, knowledgePoints, { enabled: forceFigureCoverage });
+                return ensureVerticalAndAreaInPlan(
+                    ensureFigureCoverageInPlan(plan, knowledgePoints, { enabled: forceFigureCoverage }),
+                    knowledgePoints,
+                    { enabled: forceFigureCoverage }
+                );
             };
 
             const knowledgePointIdsPlanForNumQuestions = await buildPlan(knowledgePointsForPrompt, numQuestions);
             const questionTypesPlan = buildQuestionTypePlan(numQuestions, subjectCode);
             setProgress('planning', 16, 'Planning knowledge point coverage');
+
+            // Weak / focus KPs from history scores (same rule as Express DB-first).
+            // Computed early so agents path can bank-first on preferred KPs (FS-20261122).
+            let focusKnowledgePoints = [];
+            if (useDb) {
+                try {
+                    const kpRows = await pool.query(
+                        `SELECT DISTINCT q.knowledge_point_id
+                         FROM history h
+                         JOIN questions q
+                           ON (q.id = h.question_id)
+                         WHERE h.user_id = ANY($1::int[])
+                           AND q.grade_id = $2
+                           AND q.subject_id = $3
+                           AND q.knowledge_point_id IS NOT NULL`,
+                        [studentUserIds, useGradeId, useSubjectId]
+                    );
+                    const usedKnowledgePoints = (kpRows.rows || []).map(r => r.knowledge_point_id);
+                    if (usedKnowledgePoints.length) {
+                        const desiredKpCount = Math.max(1, Math.min(
+                            Number(numQuestions) || 1,
+                            knowledgePointsForPrompt.length || Number(numQuestions) || 1
+                        ));
+                        const stats = await getKnowledgePointScoresFromHistory({
+                            userIds: studentUserIds,
+                            gradeId: useGradeId,
+                            subjectId: useSubjectId,
+                            knowledgePointIds: usedKnowledgePoints,
+                        });
+                        stats.sort((a, b) => {
+                            const sa = Number.isFinite(a.score) ? a.score : 0;
+                            const sb = Number.isFinite(b.score) ? b.score : 0;
+                            if (sa !== sb) return sa - sb;
+                            if ((a.total || 0) !== (b.total || 0)) return (a.total || 0) - (b.total || 0);
+                            return crypto.randomInt(0, 2) === 0 ? -1 : 1;
+                        });
+                        focusKnowledgePoints = stats
+                            .map(x => Number(x.knowledge_point_id))
+                            .filter((id) => Number.isInteger(id) && (!allowedKnowledgePointIds.size || allowedKnowledgePointIds.has(id)))
+                            .slice(0, desiredKpCount);
+                    }
+                    diagLog('[diagnostic] focusKnowledgePoints (early) =', focusKnowledgePoints);
+                } catch (e) {
+                    focusKnowledgePoints = [];
+                    diagLog('[diagnostic] early focusKnowledgePoints failed:', e && e.message ? e.message : e);
+                }
+            }
 
             const student_profile = {
                 id: user.id,
@@ -352,6 +405,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                 grade_level: gradeLevel,
                 subject_code: subjectCode,
                 grade_subject_notes: gradeSubjectNotes,
+                focus_knowledge_points: focusKnowledgePoints,
             };
             const gradeGuidance = getGradeGuidance({ useLang, studentProfile: student_profile, gradeLevel, gradeCode, subjectCode });
             const feedbackContext = await loadFeedbackContextForPrompt(pool, {
@@ -361,107 +415,176 @@ function registerDiagnosticRoutes({ app, deps }) {
                 lang: useLang,
             });
 
-            // FS-20261024: agents gen for both in-memory and Neon (useDb) when flag on.
+            const mapAgentsQuestions = (rawQuestions, planFromAgents) => {
+                const fallbackKpId = knowledgePointsForPrompt[0] ? Number(knowledgePointsForPrompt[0].id) : 1;
+                const plan = Array.isArray(planFromAgents) ? planFromAgents : knowledgePointIdsPlanForNumQuestions;
+                return (Array.isArray(rawQuestions) ? rawQuestions : []).map((q, idx) => {
+                    const out = q && typeof q === 'object' ? { ...q } : {};
+                    const planned = plan[idx];
+                    if (Number.isInteger(planned) && (!allowedKnowledgePointIds.size || allowedKnowledgePointIds.has(planned))) {
+                        out.knowledge_point_id = planned;
+                    } else {
+                        const kpId = Number(out.knowledge_point_id);
+                        if (!Number.isInteger(kpId) || (allowedKnowledgePointIds.size && !allowedKnowledgePointIds.has(kpId))) {
+                            out.knowledge_point_id = fallbackKpId;
+                        }
+                    }
+                    const shapeType = classifyQuestionShape(out) || (out.type === 'grid_in' ? 'grid_in' : 'mcq');
+                    out.type = shapeType;
+                    out.question_type = shapeType;
+                    return out;
+                });
+            };
+
+            const respondDiagnosticQuestions = (genQuestions, source, lessonExtra, kpPlan) => {
+                const stamped = stampFiguresOnQuestions(genQuestions, knowledgePointsForPrompt);
+                setProgress('evaluating', 94, 'Scheduling quality evaluation');
+                reportDiagnosticQuality(stamped, knowledgePointsForPrompt, useLang, {
+                    userId: user.id,
+                    gradeId: useGradeId,
+                    subjectId: useSubjectId,
+                    knowledgePointIdsPlan: kpPlan || knowledgePointIdsPlanForNumQuestions,
+                    gradeGuidance,
+                }, pool);
+                setProgress('completed', 100, 'Questions are ready');
+                const lessonImages = (lessonExtra && lessonExtra.images) || [];
+                if (useDb) {
+                    return res.json({
+                        generated: true,
+                        source,
+                        lesson: {
+                            title: useLang === 'zh' ? lessonBilingual.title_cn : lessonBilingual.title_en,
+                            explanation: useLang === 'zh' ? lessonBilingual.explanation_cn : lessonBilingual.explanation_en,
+                            title_cn: lessonBilingual.title_cn,
+                            title_en: lessonBilingual.title_en,
+                            explanation_cn: lessonBilingual.explanation_cn,
+                            explanation_en: lessonBilingual.explanation_en,
+                            images: lessonImages,
+                        },
+                        questions: stamped.map(q => ({
+                            id: q.id != null ? Number(q.id) : null,
+                            type: q.type,
+                            content_cn: q.content_cn,
+                            content_en: q.content_en,
+                            options_bilingual: q.options,
+                            answer_cn: q.answer_cn,
+                            answer_en: q.answer_en,
+                            explanation_cn: q.explanation_cn,
+                            explanation_en: q.explanation_en,
+                            metadata: q.metadata || null,
+                            content: useLang === 'zh' ? q.content_cn : q.content_en,
+                            options: q.options ? (useLang === 'zh' ? q.options.zh : q.options.en) : [],
+                            answer: useLang === 'zh' ? q.answer_cn : q.answer_en,
+                            explanation: useLang === 'zh' ? q.explanation_cn : q.explanation_en,
+                            knowledge_point_id: q.knowledge_point_id,
+                        })),
+                    });
+                }
+                return res.json({
+                    generated: true,
+                    source,
+                    lesson: {
+                        title: useLang === 'zh' ? lessonBilingual.title_cn : lessonBilingual.title_en,
+                        explanation: useLang === 'zh' ? lessonBilingual.explanation_cn : lessonBilingual.explanation_en,
+                        title_cn: lessonBilingual.title_cn,
+                        title_en: lessonBilingual.title_en,
+                        explanation_cn: lessonBilingual.explanation_cn,
+                        explanation_en: lessonBilingual.explanation_en,
+                        images: lessonImages,
+                    },
+                    questions: stamped,
+                });
+            };
+
+            // FS-20261122: Neon unused (focus/weak KPs) before agents AI.
+            // FS-20261024: agents gen when flag on (shortfall or empty bank).
             if (isAgentsDiagnosticRunEnabled()) {
                 try {
-                    setProgress('generating', 40, 'AI agents are generating questions');
-                    const agentsResult = await runAgentsDiagnosticRun({
+                    const bankFirst = await runBankFirstThenAgents({
                         numQuestions,
-                        kpList: knowledgePointsForPrompt,
-                        lang: useLang,
-                        studentProfile: student_profile,
-                        studentUserIds,
-                        gradeId: useGradeId,
-                        subjectId: useSubjectId,
-                        subjectCode,
-                        gradeGuidance,
-                        feedbackContext,
-                        avoidMetadata: [],
-                        persist: Boolean(useDb),
-                        questionTypesPlan,
-                    });
-                    if (agentsResult && Array.isArray(agentsResult.questions) && agentsResult.questions.length) {
-                        const planFromAgents = Array.isArray(agentsResult.knowledge_point_ids_plan)
-                            ? agentsResult.knowledge_point_ids_plan
-                            : knowledgePointIdsPlanForNumQuestions;
-                        const fallbackKpId = knowledgePointsForPrompt[0] ? Number(knowledgePointsForPrompt[0].id) : 1;
-                        let genQuestions = agentsResult.questions.map((q, idx) => {
-                            const out = q && typeof q === 'object' ? { ...q } : {};
-                            const planned = planFromAgents[idx];
-                            if (Number.isInteger(planned) && (!allowedKnowledgePointIds.size || allowedKnowledgePointIds.has(planned))) {
-                                out.knowledge_point_id = planned;
-                            } else {
-                                const kpId = Number(out.knowledge_point_id);
-                                if (!Number.isInteger(kpId) || (allowedKnowledgePointIds.size && !allowedKnowledgePointIds.has(kpId))) {
-                                    out.knowledge_point_id = fallbackKpId;
-                                }
-                            }
-                            const shapeType = classifyQuestionShape(out) || (out.type === 'grid_in' ? 'grid_in' : 'mcq');
-                            out.type = shapeType;
-                            out.question_type = shapeType;
-                            return out;
-                        });
-                        genQuestions = stampFiguresOnQuestions(genQuestions, knowledgePointsForPrompt);
-                        setProgress('evaluating', 94, 'Scheduling quality evaluation');
-                        reportDiagnosticQuality(genQuestions, knowledgePointsForPrompt, useLang, {
-                            userId: user.id,
-                            gradeId: useGradeId,
-                            subjectId: useSubjectId,
-                            knowledgePointIdsPlan: planFromAgents,
-                            gradeGuidance,
-                        }, pool);
-                        const lessonFromAgents = agentsResult.lesson || {};
-                        setProgress('completed', 100, 'Questions are ready');
-                        if (useDb) {
-                            return res.json({
-                                generated: true,
-                                source: 'agents-service',
-                                lesson: {
-                                    title: useLang === 'zh' ? lessonBilingual.title_cn : lessonBilingual.title_en,
-                                    explanation: useLang === 'zh' ? lessonBilingual.explanation_cn : lessonBilingual.explanation_en,
-                                    title_cn: lessonBilingual.title_cn,
-                                    title_en: lessonBilingual.title_en,
-                                    explanation_cn: lessonBilingual.explanation_cn,
-                                    explanation_en: lessonBilingual.explanation_en,
-                                    images: lessonFromAgents.images || [],
+                        agentsEnabled: true,
+                        fetchBankQuestions: async () => {
+                            if (!useDb) return [];
+                            setProgress('searching_db', 22, 'Checking the question bank');
+                            const bankRes = await dbFirstSelectAndMaybeGenerateWithGpt({
+                                numQuestions,
+                                studentUserIds,
+                                gradeId: useGradeId,
+                                subjectId: useSubjectId,
+                                knowledgePointId: null,
+                                preferredKnowledgePointIds: focusKnowledgePoints.length ? focusKnowledgePoints : null,
+                                avoidMetadataKnowledgePointId: null,
+                                skipGptGeneration: true,
+                                promptCtx: {
+                                    useLang,
+                                    student_profile,
+                                    knowledgePointsForPrompt,
+                                    allowedKnowledgePointIds,
+                                    buildKnowledgePointIdsPlan: buildPlan,
+                                    max_tokens: 5000,
                                 },
-                                questions: genQuestions.map(q => ({
-                                    id: q.id != null ? Number(q.id) : null,
-                                    type: q.type,
-                                    content_cn: q.content_cn,
-                                    content_en: q.content_en,
-                                    options_bilingual: q.options,
-                                    answer_cn: q.answer_cn,
-                                    answer_en: q.answer_en,
-                                    explanation_cn: q.explanation_cn,
-                                    explanation_en: q.explanation_en,
-                                    metadata: q.metadata || null,
-                                    content: useLang === 'zh' ? q.content_cn : q.content_en,
-                                    options: q.options ? (useLang === 'zh' ? q.options.zh : q.options.en) : [],
-                                    answer: useLang === 'zh' ? q.answer_cn : q.answer_en,
-                                    explanation: useLang === 'zh' ? q.explanation_cn : q.explanation_en,
-                                    knowledge_point_id: q.knowledge_point_id,
-                                })),
+                                logFn: diagLog,
+                                onProgress: ({ stage, percent, message }) => setProgress(stage, percent, message),
                             });
-                        }
-                        return res.json({
-                            generated: true,
-                            source: 'agents-service',
-                            lesson: {
-                                title: useLang === 'zh' ? lessonBilingual.title_cn : lessonBilingual.title_en,
-                                explanation: useLang === 'zh' ? lessonBilingual.explanation_cn : lessonBilingual.explanation_en,
-                                title_cn: lessonBilingual.title_cn,
-                                title_en: lessonBilingual.title_en,
-                                explanation_cn: lessonBilingual.explanation_cn,
-                                explanation_en: lessonBilingual.explanation_en,
-                                images: lessonFromAgents.images || [],
-                            },
-                            questions: genQuestions,
-                        });
+                            if (bankRes && bankRes.error) {
+                                diagLog('[diagnostic] bank-first select error:', bankRes.error);
+                                return [];
+                            }
+                            return (bankRes && bankRes.questionsOut) ? bankRes.questionsOut : [];
+                        },
+                        runAgents: async (askN) => {
+                            setProgress('generating', 40, 'AI agents are generating questions');
+                            // Align AI KP plan with bank preferred set so unanswered rows are reusable next time.
+                            const focusSet = new Set(focusKnowledgePoints.map(Number));
+                            const kpListForAgents = (focusSet.size
+                                ? knowledgePointsForPrompt.filter((kp) => focusSet.has(Number(kp.id)))
+                                : knowledgePointsForPrompt);
+                            const agentsKpList = kpListForAgents.length ? kpListForAgents : knowledgePointsForPrompt;
+                            const agentsResult = await runAgentsDiagnosticRun({
+                                numQuestions: askN,
+                                kpList: agentsKpList,
+                                lang: useLang,
+                                studentProfile: student_profile,
+                                studentUserIds,
+                                gradeId: useGradeId,
+                                subjectId: useSubjectId,
+                                subjectCode,
+                                gradeGuidance,
+                                feedbackContext,
+                                avoidMetadata: [],
+                                persist: Boolean(useDb),
+                                questionTypesPlan: buildQuestionTypePlan(askN, subjectCode),
+                            });
+                            if (!agentsResult || !Array.isArray(agentsResult.questions) || !agentsResult.questions.length) {
+                                return null;
+                            }
+                            const planFromAgents = Array.isArray(agentsResult.knowledge_point_ids_plan)
+                                ? agentsResult.knowledge_point_ids_plan
+                                : knowledgePointIdsPlanForNumQuestions;
+                            return {
+                                questions: mapAgentsQuestions(agentsResult.questions, planFromAgents),
+                                lesson: agentsResult.lesson || {},
+                                knowledge_point_ids_plan: planFromAgents,
+                            };
+                        },
+                    });
+
+                    if (bankFirst && Array.isArray(bankFirst.questions) && bankFirst.questions.length >= numQuestions) {
+                        diagLog('[diagnostic] bank-first+agents source=', bankFirst.source,
+                            'agentsCalled=', bankFirst.agentsCalled, 'askAgents=', bankFirst.askAgents);
+                        return respondDiagnosticQuestions(
+                            bankFirst.questions.slice(0, numQuestions),
+                            bankFirst.source,
+                            bankFirst.lesson || {},
+                            bankFirst.knowledge_point_ids_plan
+                        );
+                    }
+                    if (bankFirst && Array.isArray(bankFirst.questions) && bankFirst.questions.length) {
+                        diagLog('[diagnostic] bank-first partial; falling back to Express; got=', bankFirst.questions.length);
                     }
                 } catch (e) {
                     diagLog(
-                        '[diagnostic] agents run failed, falling back to Express path:',
+                        '[diagnostic] bank-first/agents run failed, falling back to Express path:',
                         e && e.message ? e.message : e
                     );
                 }
@@ -588,62 +711,9 @@ function registerDiagnosticRoutes({ app, deps }) {
                 });
             }
 
-            // DB-first selection pipeline
-            let usedKnowledgePoints = [];
+            // DB-first selection pipeline (Express GPT fill when agents path did not return)
             diagLog('[diagnostic] DB mode: selection pipeline start');
-            diagLog('[diagnostic] querying usedKnowledgePoints');
-
-            try {
-                const params = [studentUserIds, useGradeId, useSubjectId];
-                const kpRows = await pool.query(
-                    `SELECT DISTINCT q.knowledge_point_id
-                     FROM history h
-                     JOIN questions q
-                       ON (q.id = h.question_id)
-                     WHERE h.user_id = ANY($1::int[])
-                       AND q.grade_id = $2
-                       AND q.subject_id = $3
-                       AND q.knowledge_point_id IS NOT NULL`,
-                    params
-                );
-                usedKnowledgePoints = kpRows.rows.map(r => r.knowledge_point_id);
-                diagLog('[diagnostic] usedKnowledgePoints =', usedKnowledgePoints);
-            } catch (e) {
-                usedKnowledgePoints = [];
-                diagLog('[diagnostic] usedKnowledgePoints query failed:', e.message || e);
-            }
-
-            let focusKnowledgePoints = [];
-            diagLog('[diagnostic] querying focusKnowledgePoints');
-            try {
-                if (usedKnowledgePoints.length) {
-                    const desiredKpCount = Math.max(1, Math.min(
-                        Number(numQuestions) || 1,
-                        Array.isArray(knowledgePointsForPrompt) && knowledgePointsForPrompt.length ? knowledgePointsForPrompt.length : Number(numQuestions) || 1
-                    ));
-
-                    const stats = await getKnowledgePointScoresFromHistory({
-                        userIds: studentUserIds,
-                        gradeId: useGradeId,
-                        subjectId: useSubjectId,
-                        knowledgePointIds: usedKnowledgePoints,
-                    });
-
-                    stats.sort((a, b) => {
-                        const sa = Number.isFinite(a.score) ? a.score : 0;
-                        const sb = Number.isFinite(b.score) ? b.score : 0;
-                        if (sa !== sb) return sa - sb;
-                        if ((a.total || 0) !== (b.total || 0)) return (a.total || 0) - (b.total || 0);
-                        return crypto.randomInt(0, 2) === 0 ? -1 : 1;
-                    });
-
-                    focusKnowledgePoints = stats.map(x => x.knowledge_point_id).slice(0, desiredKpCount);
-                    diagLog('[diagnostic] focusKnowledgePoints (from history scores) =', focusKnowledgePoints);
-                }
-            } catch (e) {
-                focusKnowledgePoints = [];
-                diagLog('[diagnostic] focusKnowledgePoints history-score calc failed:', e.message || e);
-            }
+            diagLog('[diagnostic] focusKnowledgePoints (reuse early) =', focusKnowledgePoints);
 
             const genRes = await dbFirstSelectAndMaybeGenerateWithGpt({
                 numQuestions,
@@ -655,17 +725,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                 avoidMetadataKnowledgePointId: null,
                 promptCtx: {
                     useLang,
-                    student_profile: {
-                        id: user.id,
-                        grade: gradeDisplayName,
-                        subject: subjectDisplayName,
-                        lang: useLang,
-                        grade_code: gradeCode,
-                        grade_level: gradeLevel,
-                        subject_code: subjectCode,
-                        grade_subject_notes: gradeSubjectNotes,
-                        focus_knowledge_points: focusKnowledgePoints
-                    },
+                    student_profile,
                     knowledgePointsForPrompt,
                     allowedKnowledgePointIds,
                     buildKnowledgePointIdsPlan: buildPlan,

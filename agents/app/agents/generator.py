@@ -138,6 +138,7 @@ def generate_mcq_batch(
     avoid_metadata: list[Any] | None = None,
     feedback_context: dict[str, Any] | None = None,
     question_types_plan: list[str] | None = None,
+    question_forms_plan: list[str] | None = None,
 ) -> dict[str, Any]:
     if not OPENAI_API_KEY:
         raise RuntimeError("OpenAI not configured")
@@ -157,6 +158,7 @@ def generate_mcq_batch(
         avoid_metadata=json.dumps(avoid_metadata or [], ensure_ascii=False),
         feedback_context=json.dumps(feedback_context or {}, ensure_ascii=False),
         question_types_plan=json.dumps(type_plan),
+        question_forms_plan=json.dumps(list(question_forms_plan or [])),
     )
 
     client = OpenAI(api_key=OPENAI_API_KEY)

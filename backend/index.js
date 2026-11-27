@@ -1822,6 +1822,8 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
     promptCtx,
     logFn = null,
     onProgress = null,
+    // FS-20261122: bank-only for agents path (no Express GPT fill).
+    skipGptGeneration = false,
 }) {
     const log = typeof logFn === 'function' ? logFn : (() => { });
     const progress = (stage, percent, message) => {
@@ -2017,6 +2019,12 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
     let questionsOut = stampFigures(pickBank());
     if (questionsOut.length >= n) {
         progress('preparing', 88, 'Preparing selected questions');
+        return { questionsOut, generatedQuestions: [], generatedLesson: null };
+    }
+
+    if (skipGptGeneration) {
+        progress('preparing', 88, 'Preparing selected questions');
+        logImportant('[dbFirstSelectAndMaybeGenerateWithGpt] skipGptGeneration; bank unique=', questionsOut.length, 'need=', n);
         return { questionsOut, generatedQuestions: [], generatedLesson: null };
     }
 
