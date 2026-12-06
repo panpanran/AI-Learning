@@ -13,6 +13,18 @@ function geminiApiKey() {
     return String(process.env.GEMINI_API_KEY || '').trim();
 }
 
+function geminiModelTimeoutMs(override) {
+    const chosen = override == null ? process.env.GEMINI_MODEL_TIMEOUT_MS : override;
+    const parsed = Number(chosen);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    return 45000;
+}
+
+function isAbortError(err) {
+    const name = err && err.name ? String(err.name) : '';
+    return name === 'AbortError' || name === 'TimeoutError';
+}
+
 function isFailoverResponse(status, bodyText) {
     if (status === 429 || status === 404 || status === 503) return true;
     const text = String(bodyText || '').toLowerCase();
@@ -66,6 +78,7 @@ async function generateJsonWithGemini({
     onModel,
     fetchImpl,
     models,
+    timeoutMs,
 } = {}) {
     const key = String(apiKey || geminiApiKey() || '').trim();
     if (!key) {
@@ -75,20 +88,38 @@ async function generateJsonWithGemini({
     }
     const chain = Array.isArray(models) && models.length ? models : GEMINI_MODEL_CHAIN;
     const fetchFn = fetchImpl || fetch;
+    const waitMs = geminiModelTimeoutMs(timeoutMs);
     let lastError = null;
     for (const model of chain) {
         if (typeof onModel === 'function') await onModel(model);
-        const response = await fetchFn(
-            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-            {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'x-goog-api-key': key,
-                },
-                body: JSON.stringify(toGeminiRequest(messages, temperature, maxOutputTokens)),
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), waitMs);
+        if (typeof timer.unref === 'function') timer.unref();
+        let response;
+        try {
+            console.log('[gemini] request', model);
+            response = await fetchFn(
+                `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-goog-api-key': key,
+                    },
+                    body: JSON.stringify(toGeminiRequest(messages, temperature, maxOutputTokens)),
+                    signal: controller.signal,
+                }
+            );
+        } catch (err) {
+            if (isAbortError(err)) {
+                lastError = new Error(`Gemini ${model} timed out after ${waitMs}ms`);
+                console.log('[gemini] timeout', model);
+                continue;
             }
-        );
+            throw err;
+        } finally {
+            clearTimeout(timer);
+        }
         const raw = await response.text();
         let parsed = null;
         try {

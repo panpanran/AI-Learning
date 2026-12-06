@@ -46,6 +46,46 @@ describe('Gemini question generation fallback', () => {
         expect(calls[1]).toContain('gemini-3.6-flash');
     });
 
+    it('switches to the next model when the first one does not answer in time', async () => {
+        const seen = [];
+        const fetchImpl = (url, options) => {
+            if (String(url).includes('gemini-3.8-flash')) {
+                return new Promise((resolve, reject) => {
+                    const timer = setTimeout(() => resolve({
+                        ok: true,
+                        status: 200,
+                        text: async () => '{"questions":[]}',
+                    }), 5000);
+                    options.signal.addEventListener('abort', () => {
+                        clearTimeout(timer);
+                        const err = new Error('The operation was aborted');
+                        err.name = 'AbortError';
+                        reject(err);
+                    });
+                });
+            }
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                text: async () => JSON.stringify({
+                    candidates: [{ content: { parts: [{ text: '{"questions":[]}' }] } }],
+                }),
+            });
+        };
+
+        const result = await generateJsonWithGemini({
+            apiKey: 'test-key',
+            messages: [{ role: 'user', content: 'make questions' }],
+            onModel: (model) => seen.push(model),
+            fetchImpl,
+            models: GEMINI_MODEL_CHAIN.slice(0, 2),
+            timeoutMs: 40,
+        });
+
+        expect(seen).toEqual(['gemini-3.8-flash', 'gemini-3.6-flash']);
+        expect(result.model).toBe('gemini-3.6-flash');
+    });
+
     it('stops on an invalid key instead of trying a weaker model', async () => {
         let calls = 0;
         const fetchImpl = async () => {

@@ -76,7 +76,7 @@ Add a Gemini JSON client with the model chain. Call it from the shared question-
 
 ### Error / result shape
 
-- Quota, missing model, and temporary outage try the next model.
+- Quota, missing model, temporary outage, and a model that does not answer within 45 seconds try the next model.
 - Auth and other client errors fail the request.
 - Failure body: `Gemini API 调用失败` when the key is set, otherwise the existing OpenAI error text.
 
