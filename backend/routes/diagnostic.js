@@ -15,6 +15,7 @@ const {
 } = require('../lib/knowledgePointPlanner');
 const { ensureQuestionFigure } = require('../lib/questionFigure');
 const { isAgentsDiagnosticRunEnabled, runAgentsDiagnosticRun } = require('../lib/agentClient');
+const { completeQuestionGeneration, geminiApiKey } = require('../lib/geminiGenerate');
 const { runBankFirstThenAgents } = require('../lib/diagnosticBankFirst');
 const { dropMentalStrategyQuestions } = require('../lib/stemPolicy');
 const {
@@ -132,9 +133,11 @@ function registerDiagnosticRoutes({ app, deps }) {
     app.post('/api/generate/diagnostic', async (req, res) => {
         const { token, grade, subject, grade_id, subject_id, lang, progress_id } = req.body;
         let progressUserId = null;
-        const setProgress = (stage, percent, message, error = null) => {
+        const setProgress = (stage, percent, message, error = null, model = undefined) => {
             if (typeof updateGenerationProgress !== 'function' || progressUserId == null) return;
-            updateGenerationProgress(progress_id, progressUserId, { stage, percent, message, error });
+            const patch = { stage, percent, message, error };
+            if (model) patch.model = model;
+            updateGenerationProgress(progress_id, progressUserId, patch);
         };
         diagLog('[diagnostic] payload:', { ...req.body, token: token ? '<redacted>' : null });
         if (!token) {
@@ -525,7 +528,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                                     max_tokens: 5000,
                                 },
                                 logFn: diagLog,
-                                onProgress: ({ stage, percent, message }) => setProgress(stage, percent, message),
+                                onProgress: ({ stage, percent, message, model }) => setProgress(stage, percent, message, null, model),
                             });
                             if (bankRes && bankRes.error) {
                                 diagLog('[diagnostic] bank-first select error:', bankRes.error);
@@ -623,29 +626,35 @@ function registerDiagnosticRoutes({ app, deps }) {
                 });
 
                 const aiClient = getOpenAI();
-                if (!aiClient) {
+                if (!aiClient && !geminiApiKey()) {
                     diagLog('[diagnostic] OpenAI client not configured');
                     return res.status(503).json({ error: 'OpenAI not configured' });
                 }
 
                 const model = process.env.OPENAI_MODEL || 'gpt-4.1-mini';
-                diagLog('[diagnostic] calling OpenAI model', model);
+                diagLog('[diagnostic] calling question model', geminiApiKey() ? 'gemini-chain' : model);
 
                 let completion;
                 try {
                     setProgress('generating', 42, 'AI is generating questions');
-                    completion = await createChatCompletionJson(aiClient, {
-                        model,
-                        temperature: Number(process.env.DIAG_GEN_TEMPERATURE) || 0.55,
-                        messages: [
-                            { role: 'system', content: sysTpl },
-                            { role: 'user', content: userMessage }
-                        ],
-                        max_tokens: 5000
+                    completion = await completeQuestionGeneration({
+                        aiClient,
+                        createChatCompletionJson,
+                        params: {
+                            model,
+                            temperature: Number(process.env.DIAG_GEN_TEMPERATURE) || 0.55,
+                            messages: [
+                                { role: 'system', content: sysTpl },
+                                { role: 'user', content: userMessage }
+                            ],
+                            max_tokens: 5000
+                        },
+                        onModel: (modelName) => setProgress('generating', 42, 'AI is generating questions', null, modelName),
                     });
                 } catch (e) {
-                    console.error('[diagnostic] --- LOG H.OPENAI ERROR:', e && e.stack ? e.stack : e);
-                    return res.status(500).json({ error: 'OpenAI API 调用失败', detail: e && e.message ? e.message : e });
+                    console.error('[diagnostic] --- LOG H.MODEL ERROR:', e && e.stack ? e.stack : e);
+                    const provider = geminiApiKey() ? 'Gemini' : 'OpenAI';
+                    return res.status(500).json({ error: `${provider} API 调用失败`, detail: e && e.message ? e.message : e });
                 }
 
                 const text = completion.choices[0].message.content;
@@ -736,7 +745,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                     max_tokens: 5000,
                 },
                 logFn: diagLog,
-                onProgress: ({ stage, percent, message }) => setProgress(stage, percent, message),
+                onProgress: ({ stage, percent, message, model }) => setProgress(stage, percent, message, null, model),
             });
 
             if (genRes && genRes.error) {
@@ -871,7 +880,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                                 max_tokens: 5000,
                             },
                             logFn: diagLog,
-                            onProgress: ({ stage, percent, message }) => setProgress(stage, percent, message),
+                            onProgress: ({ stage, percent, message, model }) => setProgress(stage, percent, message, null, model),
                         });
                         const newAccepted = (regenRes && regenRes.generatedQuestions) ? regenRes.generatedQuestions : [];
                         if (Array.isArray(newAccepted) && newAccepted.length) {

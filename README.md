@@ -36,6 +36,7 @@ Copy `.env.example` to `.env` and fill in:
 ```
 JWT_SECRET=your_jwt_secret
 OPENAI_API_KEY=(optional, for OpenAI 4.1)
+GEMINI_API_KEY=(optional; when set, question generation uses Gemini and falls back down the model list)
 ```
 
 ### 3. Start services

@@ -1,0 +1,146 @@
+'use strict';
+
+/** Free-tier quality order: best Flash first, then smaller Flash-Lite models. */
+const GEMINI_MODEL_CHAIN = [
+    'gemini-3.8-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-3-flash-preview',
+];
+
+function geminiApiKey() {
+    return String(process.env.GEMINI_API_KEY || '').trim();
+}
+
+function isFailoverResponse(status, bodyText) {
+    if (status === 429 || status === 404 || status === 503) return true;
+    const text = String(bodyText || '').toLowerCase();
+    return text.includes('resource_exhausted')
+        || text.includes('quota')
+        || text.includes('rate limit')
+        || text.includes('rate_limit')
+        || text.includes('unavailable');
+}
+
+function textFromGeminiBody(body) {
+    const parts = body && body.candidates && body.candidates[0] && body.candidates[0].content
+        ? body.candidates[0].content.parts
+        : null;
+    if (!Array.isArray(parts)) return '';
+    return parts.map((part) => (part && part.text) ? String(part.text) : '').join('');
+}
+
+function toGeminiRequest(messages, temperature, maxOutputTokens) {
+    const list = Array.isArray(messages) ? messages : [];
+    const system = list
+        .filter((message) => message && message.role === 'system')
+        .map((message) => String(message.content || ''))
+        .filter(Boolean)
+        .join('\n\n');
+    const contents = list
+        .filter((message) => message && message.role !== 'system')
+        .map((message) => ({
+            role: message.role === 'assistant' ? 'model' : 'user',
+            parts: [{ text: String(message.content || '') }],
+        }));
+    const body = {
+        contents: contents.length ? contents : [{ role: 'user', parts: [{ text: system || 'Generate questions.' }] }],
+        generationConfig: {
+            temperature: Number.isFinite(Number(temperature)) ? Number(temperature) : 0.55,
+            maxOutputTokens: Math.max(1, Number(maxOutputTokens) || 5000),
+            responseMimeType: 'application/json',
+        },
+    };
+    if (system && contents.length) {
+        body.systemInstruction = { parts: [{ text: system }] };
+    }
+    return body;
+}
+
+async function generateJsonWithGemini({
+    apiKey,
+    messages,
+    temperature,
+    maxOutputTokens,
+    onModel,
+    fetchImpl,
+    models,
+} = {}) {
+    const key = String(apiKey || geminiApiKey() || '').trim();
+    if (!key) {
+        const error = new Error('GEMINI_API_KEY is not set');
+        error.code = 'gemini_not_configured';
+        throw error;
+    }
+    const chain = Array.isArray(models) && models.length ? models : GEMINI_MODEL_CHAIN;
+    const fetchFn = fetchImpl || fetch;
+    let lastError = null;
+    for (const model of chain) {
+        if (typeof onModel === 'function') await onModel(model);
+        const response = await fetchFn(
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+            {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-goog-api-key': key,
+                },
+                body: JSON.stringify(toGeminiRequest(messages, temperature, maxOutputTokens)),
+            }
+        );
+        const raw = await response.text();
+        let parsed = null;
+        try {
+            parsed = raw ? JSON.parse(raw) : null;
+        } catch {
+            parsed = null;
+        }
+        if (response.ok) {
+            const text = textFromGeminiBody(parsed);
+            if (text.trim()) return { model, text };
+            lastError = new Error(`Gemini ${model} returned no text`);
+            continue;
+        }
+        const failure = new Error(`Gemini ${model} HTTP ${response.status}: ${raw.slice(0, 400)}`);
+        failure.status = response.status;
+        lastError = failure;
+        if (isFailoverResponse(response.status, raw)) continue;
+        throw failure;
+    }
+    throw lastError || new Error('Gemini model chain exhausted');
+}
+
+/**
+ * Question generation. Uses the Gemini chain when GEMINI_API_KEY is set.
+ * Otherwise keeps the existing OpenAI chat completion.
+ */
+async function completeQuestionGeneration({
+    aiClient,
+    createChatCompletionJson,
+    params,
+    onModel,
+    fetchImpl,
+}) {
+    if (geminiApiKey()) {
+        const result = await generateJsonWithGemini({
+            messages: params && params.messages,
+            temperature: params && params.temperature,
+            maxOutputTokens: params && params.max_tokens,
+            onModel,
+            fetchImpl,
+        });
+        return { choices: [{ message: { content: result.text } }], model: result.model };
+    }
+    const model = params && params.model;
+    if (typeof onModel === 'function') await onModel(model);
+    return createChatCompletionJson(aiClient, params);
+}
+
+module.exports = {
+    GEMINI_MODEL_CHAIN,
+    geminiApiKey,
+    isFailoverResponse,
+    generateJsonWithGemini,
+    completeQuestionGeneration,
+};

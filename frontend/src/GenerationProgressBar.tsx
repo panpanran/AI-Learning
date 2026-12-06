@@ -37,6 +37,9 @@ export default function GenerationProgressBar({ progress }: { progress: Generati
             >
                 <div className="generation-progress-fill" style={{ width: `${percent}%` }} />
             </div>
+            {progress?.model ? (
+                <div className="generation-progress-model">{t('generation_model', { model: progress.model })}</div>
+            ) : null}
             <div className="generation-progress-note">{t('generation_wait_note')}</div>
         </div>
     )

@@ -5,6 +5,7 @@ export type GenerationProgressState = {
     stage: string
     percent: number
     message?: string
+    model?: string | null
     error?: string | null
 }
 

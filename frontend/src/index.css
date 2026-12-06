@@ -416,6 +416,14 @@ details.card>summary.summary-row::-webkit-details-marker {
     transition: width .45s ease;
 }
 
+.generation-progress-model {
+    margin-top: 10px;
+    color: #0f172a;
+    font-size: 13px;
+    font-weight: 600;
+    text-align: center;
+}
+
 .generation-progress-note {
     margin-top: 9px;
     color: var(--muted);

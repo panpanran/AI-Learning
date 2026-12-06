@@ -41,6 +41,7 @@ function updateGenerationProgress(id, userId, patch) {
     }
     if (patch && patch.stage) job.stage = String(patch.stage);
     if (patch && patch.message) job.message = String(patch.message);
+    if (patch && patch.model) job.model = String(patch.model);
     if (patch && patch.error) job.error = String(patch.error);
     job.updatedAt = Date.now();
     return publicJob(job);
@@ -60,6 +61,7 @@ function publicJob(job) {
         stage: job.stage,
         percent: job.percent,
         message: job.message,
+        model: job.model || null,
         error: job.error || null,
         createdAt: job.createdAt,
         updatedAt: job.updatedAt,

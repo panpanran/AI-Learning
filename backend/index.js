@@ -119,6 +119,7 @@ const {
     updateGenerationProgress,
     getGenerationProgress,
 } = require('./lib/generationProgress');
+const { completeQuestionGeneration, geminiApiKey } = require('./lib/geminiGenerate');
 
 app.post('/api/generation-progress', (req, res) => {
     const { token, kind } = req.body || {};
@@ -1826,9 +1827,9 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
     skipGptGeneration = false,
 }) {
     const log = typeof logFn === 'function' ? logFn : (() => { });
-    const progress = (stage, percent, message) => {
+    const progress = (stage, percent, message, model) => {
         try {
-            if (typeof onProgress === 'function') onProgress({ stage, percent, message });
+            if (typeof onProgress === 'function') onProgress({ stage, percent, message, model });
         } catch { }
     };
     const logImportant = (...args) => {
@@ -2097,7 +2098,7 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
     logImportant('[dbFirstSelectAndMaybeGenerateWithGpt] missing=', missing, 'askN=', askN, 'avoidMetadata.count=', avoidMetadataObjects.length);
 
     const aiClient = getOpenAI();
-    if (!aiClient) {
+    if (!aiClient && !geminiApiKey()) {
         return { error: { status: 503, body: { error: 'OpenAI not configured' } } };
     }
     const model = process.env.OPENAI_MODEL || 'gpt-4.1-mini';
@@ -2147,17 +2148,23 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
     let completion;
     try {
         progress('generating', 42, 'AI is generating questions');
-        completion = await createChatCompletionJson(aiClient, {
-            model,
-            temperature: Number(process.env.DIAG_GEN_TEMPERATURE) || 0.55,
-            messages: [
-                { role: 'system', content: sysTpl },
-                { role: 'user', content: userMessage },
-            ],
-            max_tokens: Math.max(1, Number(max_tokens) || 4000),
+        completion = await completeQuestionGeneration({
+            aiClient,
+            createChatCompletionJson,
+            params: {
+                model,
+                temperature: Number(process.env.DIAG_GEN_TEMPERATURE) || 0.55,
+                messages: [
+                    { role: 'system', content: sysTpl },
+                    { role: 'user', content: userMessage },
+                ],
+                max_tokens: Math.max(1, Number(max_tokens) || 4000),
+            },
+            onModel: (modelName) => progress('generating', 42, 'AI is generating questions', modelName),
         });
     } catch (e) {
-        return { error: { status: 500, body: { error: 'OpenAI API 调用失败', detail: e && e.message ? e.message : e } } };
+        const provider = geminiApiKey() ? 'Gemini' : 'OpenAI';
+        return { error: { status: 500, body: { error: `${provider} API 调用失败`, detail: e && e.message ? e.message : e } } };
     }
 
     const text = completion && completion.choices && completion.choices[0] && completion.choices[0].message
@@ -3584,8 +3591,10 @@ app.post('/api/generate/practice', async (req, res) => {
     } catch (e) {
         return res.status(401).json({ error: 'Invalid token' });
     }
-    const setProgress = (stage, percent, message) => {
-        updateGenerationProgress(progress_id, data.id, { stage, percent, message });
+    const setProgress = (stage, percent, message, model) => {
+        const patch = { stage, percent, message };
+        if (model) patch.model = model;
+        updateGenerationProgress(progress_id, data.id, patch);
     };
     setProgress('planning', 10, 'Loading the selected knowledge point');
 
@@ -3684,7 +3693,7 @@ app.post('/api/generate/practice', async (req, res) => {
             max_tokens: 4000,
         },
         logFn: (...args) => { try { console.log('[practice]', ...args); } catch { } },
-        onProgress: ({ stage, percent, message }) => setProgress(stage, percent, message),
+        onProgress: ({ stage, percent, message, model }) => setProgress(stage, percent, message, model),
     });
     if (genRes && genRes.error) {
         updateGenerationProgress(progress_id, data.id, {

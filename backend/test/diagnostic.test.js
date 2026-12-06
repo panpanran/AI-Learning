@@ -17,6 +17,7 @@ describe('Diagnostic endpoints', () => {
         process.env.OPENAI_API_KEY = 'sk-test'
         process.env.NODE_ENV = 'test'
         app = require('../index') // will get exported app
+        delete process.env.GEMINI_API_KEY
         // Attach the mocked openai client to app.locals so the server uses it via getOpenAI()
         app.locals.openai = {
             chat: { completions: { create: mockCreateCompletion } },
