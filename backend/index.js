@@ -2178,7 +2178,21 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
         : '';
     const gen = safeParseJsonObject(text);
     if (!gen || !Array.isArray(gen.questions)) {
-        console.error('[dbFirstSelectAndMaybeGenerateWithGpt] failed to parse generated JSON');
+        const snippet = String(text || '').replace(/\s+/g, ' ');
+        const gemini = completion && completion.gemini ? completion.gemini : {};
+        console.error(
+            '[dbFirstSelectAndMaybeGenerateWithGpt] failed to parse generated JSON',
+            'model=' + (completion && completion.model ? completion.model : ''),
+            'finish=' + (gemini.finishReason || 'none'),
+            'chars=' + snippet.length,
+            'parts=' + (gemini.partCount || 0),
+            'thoughtParts=' + (gemini.thoughtParts || 0),
+            'promptTokens=' + (gemini.promptTokens || 0),
+            'outputTokens=' + (gemini.outputTokens || 0),
+            'thoughtTokens=' + (gemini.thoughtTokens || 0),
+            'head=' + snippet.slice(0, 500),
+            'tail=' + (snippet.length > 500 ? snippet.slice(-200) : '')
+        );
         if (questionsOut.length) {
             logImportant('[dbFirstSelectAndMaybeGenerateWithGpt] keeping bank questions after unreadable model JSON; count=', questionsOut.length);
             return { questionsOut, generatedQuestions: [], generatedLesson: null, modelError: 'Failed to parse generated JSON' };

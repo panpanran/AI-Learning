@@ -112,6 +112,39 @@ describe('Gemini question generation fallback', () => {
         expect(result.model).toBe('gemini-3.6-flash');
     });
 
+    it('records why the model stopped and whether a part was only reasoning', async () => {
+        const fetchImpl = async () => ({
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({
+                candidates: [{
+                    finishReason: 'MAX_TOKENS',
+                    content: {
+                        parts: [
+                            { thought: true, text: 'thinking' },
+                            { text: '{"questions":[]}' },
+                        ],
+                    },
+                }],
+                usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 20, thoughtsTokenCount: 5 },
+            }),
+        });
+
+        const result = await generateJsonWithGemini({
+            apiKey: 'test-key',
+            messages: [{ role: 'user', content: 'make questions' }],
+            maxOutputTokens: 5000,
+            fetchImpl,
+            models: ['gemini-3.6-flash'],
+        });
+
+        expect(result.finishReason).toBe('MAX_TOKENS');
+        expect(result.partCount).toBe(2);
+        expect(result.thoughtParts).toBe(1);
+        expect(result.thoughtTokens).toBe(5);
+        expect(result.outputTokens).toBe(20);
+    });
+
     it('stops on an invalid key instead of trying a weaker model', async () => {
         let calls = 0;
         const fetchImpl = async () => {

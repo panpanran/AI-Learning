@@ -38,11 +38,44 @@ function isFailoverResponse(status, bodyText) {
 }
 
 function textFromGeminiBody(body) {
+    const parts = geminiParts(body);
+    return parts.map((part) => (part && part.text) ? String(part.text) : '').join('');
+}
+
+function geminiParts(body) {
     const parts = body && body.candidates && body.candidates[0] && body.candidates[0].content
         ? body.candidates[0].content.parts
         : null;
-    if (!Array.isArray(parts)) return '';
-    return parts.map((part) => (part && part.text) ? String(part.text) : '').join('');
+    return Array.isArray(parts) ? parts : [];
+}
+
+function summarizeGeminiCandidate(body) {
+    const candidate = body && body.candidates && body.candidates[0] ? body.candidates[0] : null;
+    const parts = geminiParts(body);
+    const usage = body && body.usageMetadata ? body.usageMetadata : {};
+    return {
+        finishReason: candidate && candidate.finishReason ? String(candidate.finishReason) : null,
+        partCount: parts.length,
+        thoughtParts: parts.filter((part) => part && part.thought).length,
+        promptTokens: Number(usage.promptTokenCount) || 0,
+        outputTokens: Number(usage.candidatesTokenCount) || 0,
+        thoughtTokens: Number(usage.thoughtsTokenCount) || 0,
+    };
+}
+
+function logGeminiResponse(model, text, summary) {
+    const info = summary || {};
+    console.log(
+        '[gemini] response',
+        model,
+        'finish=' + (info.finishReason || 'none'),
+        'chars=' + String(text || '').length,
+        'parts=' + info.partCount,
+        'thoughtParts=' + info.thoughtParts,
+        'promptTokens=' + info.promptTokens,
+        'outputTokens=' + info.outputTokens,
+        'thoughtTokens=' + info.thoughtTokens
+    );
 }
 
 function toGeminiRequest(messages, temperature, maxOutputTokens) {
@@ -107,7 +140,7 @@ async function generateJsonWithGemini({
         });
         let response;
         try {
-            console.log('[gemini] request', model);
+            console.log('[gemini] request', model, 'maxOutputTokens=' + Math.max(1, Number(maxOutputTokens) || 5000));
             const pending = Promise.resolve(fetchFn(
                 `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
                 {
@@ -150,8 +183,11 @@ async function generateJsonWithGemini({
         }
         if (response.ok) {
             const text = textFromGeminiBody(parsed);
-            if (text.trim()) return { model, text };
+            const summary = summarizeGeminiCandidate(parsed);
+            logGeminiResponse(model, text, summary);
+            if (text.trim()) return { model, text, ...summary };
             lastError = new Error(`Gemini ${model} returned no text`);
+            console.log('[gemini] empty text', model, 'finish=' + (summary.finishReason || 'none'));
             continue;
         }
         const failure = new Error(`Gemini ${model} HTTP ${response.status}: ${raw.slice(0, 400)}`);
@@ -182,7 +218,18 @@ async function completeQuestionGeneration({
             onModel,
             fetchImpl,
         });
-        return { choices: [{ message: { content: result.text } }], model: result.model };
+        return {
+            choices: [{ message: { content: result.text } }],
+            model: result.model,
+            gemini: {
+                finishReason: result.finishReason,
+                partCount: result.partCount,
+                thoughtParts: result.thoughtParts,
+                promptTokens: result.promptTokens,
+                outputTokens: result.outputTokens,
+                thoughtTokens: result.thoughtTokens,
+            },
+        };
     }
     const model = params && params.model;
     if (typeof onModel === 'function') await onModel(model);
