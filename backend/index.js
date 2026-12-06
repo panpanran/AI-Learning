@@ -451,6 +451,14 @@ const {
     classifyQuestionShape,
     pickWithTypeQuota,
 } = require('./lib/questionTypePlan');
+const {
+    initialAskCount,
+    topUpAskCount,
+    continuationTypePlan,
+    alreadyAcceptedNote,
+    nextTopUpSpec,
+    MAX_QUESTION_TOP_UPS,
+} = require('./lib/questionTopUp');
 const { ensureQuestionFigure } = require('./lib/questionFigure');
 
 // Postgres support (optional).
@@ -1803,6 +1811,9 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
     onProgress = null,
     // FS-20261122: bank-only for agents path (no Express GPT fill).
     skipGptGeneration = false,
+    // FS-20261206-question-top-up: a follow-up asks only for the gap.
+    exactAsk = false,
+    alreadyAccepted = null,
 }) {
     const log = typeof logFn === 'function' ? logFn : (() => { });
     const progress = (stage, percent, message, model) => {
@@ -2017,10 +2028,10 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
             'kpFilterId=', kpFilterId, 'preferredKps=', Array.isArray(preferredKnowledgePointIds) ? preferredKnowledgePointIds.length : 0);
     } catch { }
 
-    // 2) If still not enough, ask GPT for (missing + 5)
+    // 2) If still not enough, ask for spares on the first call (missing + 5, or + 10).
     progress('planning', 28, 'Planning new questions');
     const missing = n - questionsOut.length;
-    let askN = missing + 5;
+    const isExactAsk = Boolean(exactAsk);
 
     // Find top frequent metadata patterns: student history + global bank (type+nums).
     let avoidMetadataObjects = [];
@@ -2070,23 +2081,16 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
     } catch {
         // non-fatal
     }
-    if (avoidMetadataObjects.length) {
-        askN = missing + 10;
-    }
-    logImportant('[dbFirstSelectAndMaybeGenerateWithGpt] missing=', missing, 'askN=', askN, 'avoidMetadata.count=', avoidMetadataObjects.length);
+    const askN = isExactAsk
+        ? topUpAskCount(missing)
+        : initialAskCount(missing, avoidMetadataObjects.length);
+    logImportant('[dbFirstSelectAndMaybeGenerateWithGpt] missing=', missing, 'askN=', askN, 'avoidMetadata.count=', avoidMetadataObjects.length, 'exactAsk=', isExactAsk);
 
     const aiClient = getOpenAI();
     if (!aiClient && !geminiApiKey()) {
         return { error: { status: 503, body: { error: 'OpenAI not configured' } } };
     }
     const model = process.env.OPENAI_MODEL || 'gpt-4.1-mini';
-
-    let knowledge_point_ids_plan = [];
-    try {
-        knowledge_point_ids_plan = await buildKnowledgePointIdsPlan(knowledgePointsForPrompt, askN);
-    } catch {
-        knowledge_point_ids_plan = Array.from({ length: askN }).map(() => (knowledgePointsForPrompt[0] ? Number(knowledgePointsForPrompt[0].id) : null)).filter(Boolean);
-    }
 
     const sysTpl = (useLang === 'zh' && prompts && prompts.diagnostic && prompts.diagnostic.system_zh)
         ? prompts.diagnostic.system_zh
@@ -2102,31 +2106,52 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
     const retrieval_snippets = [];
     const gradeLevel = (student_profile && student_profile.grade_level != null) ? Number(student_profile.grade_level) : null;
     const gradeCode = (student_profile && student_profile.grade_code != null) ? String(student_profile.grade_code) : null;
-    // Ask only for the grid_in count the bank could not supply (+1 spare for dedupe losses); rest mcq.
-    const gridMissing = Math.max(0, gridTarget - countGridIn(questionsOut));
-    const gridAsk = gridMissing > 0 ? Math.min(askN, gridMissing + 1) : 0;
-    const question_types_plan = Array.from({ length: askN }, (_, i) => (i >= askN - gridAsk ? 'grid_in' : 'mcq'));
-    const userMessage = applyTemplateAll(userTpl, {
-        student_profile: JSON.stringify(student_profile),
-        num_questions: String(askN),
-        retrieval_snippets: JSON.stringify(retrieval_snippets),
-        knowledge_points: JSON.stringify(knowledgePointsForPrompt),
-        knowledge_point_ids_plan: JSON.stringify(knowledge_point_ids_plan),
-        question_types_plan: JSON.stringify(question_types_plan),
-        avoid_metadata: JSON.stringify(avoidMetadataObjects.slice(0, 25)),
-        grade_guidance: getGradeGuidance({ useLang, studentProfile: student_profile, gradeLevel, gradeCode, subjectCode }),
-        feedback_context: await loadFeedbackContextForPrompt(pool, {
-            gradeId,
-            subjectId,
-            knowledgePointIds: knowledge_point_ids_plan,
-            lang: useLang,
-        }),
-    });
+    let feedbackContextText = null;
+    const feedbackContext = async (kpPlan) => {
+        if (feedbackContextText == null) {
+            feedbackContextText = await loadFeedbackContextForPrompt(pool, {
+                gradeId,
+                subjectId,
+                knowledgePointIds: kpPlan,
+                lang: useLang,
+            });
+        }
+        return feedbackContextText;
+    };
+    const heldForPrompt = [];
+    const seenHeld = new Set();
+    for (const q of [...(Array.isArray(alreadyAccepted) ? alreadyAccepted : []), ...questionsOut]) {
+        if (!q || typeof q !== 'object') continue;
+        const key = q.content_options_hash
+            ? String(q.content_options_hash)
+            : `${q.type || ''}|${q.content_en || ''}|${q.content_cn || ''}`;
+        if (seenHeld.has(key)) continue;
+        seenHeld.add(key);
+        heldForPrompt.push(q);
+    }
 
-    let completion;
-    try {
-        progress('generating', 42, 'AI is generating questions');
-        completion = await completeQuestionGeneration({
+    const requestQuestionBatch = async ({ askCount, types, extraNote, progressPercent }) => {
+        let kpPlan = [];
+        try {
+            kpPlan = await buildKnowledgePointIdsPlan(knowledgePointsForPrompt, askCount);
+        } catch {
+            kpPlan = Array.from({ length: askCount }).map(() => (knowledgePointsForPrompt[0] ? Number(knowledgePointsForPrompt[0].id) : null)).filter(Boolean);
+        }
+        const note = extraNote ? `\n\n${extraNote}` : '';
+        const userMessage = applyTemplateAll(userTpl, {
+            student_profile: JSON.stringify(student_profile),
+            num_questions: String(askCount),
+            retrieval_snippets: JSON.stringify(retrieval_snippets),
+            knowledge_points: JSON.stringify(knowledgePointsForPrompt),
+            knowledge_point_ids_plan: JSON.stringify(kpPlan),
+            question_types_plan: JSON.stringify(types),
+            avoid_metadata: JSON.stringify(avoidMetadataObjects.slice(0, 25)),
+            grade_guidance: getGradeGuidance({ useLang, studentProfile: student_profile, gradeLevel, gradeCode, subjectCode }),
+            feedback_context: await feedbackContext(kpPlan),
+        }) + note;
+        const progressMessage = progressPercent > 42 ? 'AI is generating the remaining questions' : 'AI is generating questions';
+        progress('generating', progressPercent, progressMessage);
+        const completion = await completeQuestionGeneration({
             aiClient,
             createChatCompletionJson,
             params: {
@@ -2138,24 +2163,15 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
                 ],
                 max_tokens: Math.max(1, Number(max_tokens) || 4000),
             },
-            onModel: (modelName) => progress('generating', 42, 'AI is generating questions', modelName),
+            onModel: (modelName) => progress('generating', progressPercent, progressMessage, modelName),
         });
-    } catch (e) {
-        const detail = e && e.message ? e.message : String(e);
-        console.error('[dbFirstSelectAndMaybeGenerateWithGpt] model call failed:', detail);
-        if (questionsOut.length) {
-            logImportant('[dbFirstSelectAndMaybeGenerateWithGpt] keeping bank questions after model failure; count=', questionsOut.length);
-            return { questionsOut, generatedQuestions: [], generatedLesson: null, modelError: detail };
-        }
-        const provider = geminiApiKey() ? 'Gemini' : 'OpenAI';
-        return { error: { status: 500, body: { error: `${provider} API 调用失败`, detail } } };
-    }
+        const text = completion && completion.choices && completion.choices[0] && completion.choices[0].message
+            ? completion.choices[0].message.content
+            : '';
+        return { completion, text, parsed: safeParseJsonObject(text), kpPlan };
+    };
 
-    const text = completion && completion.choices && completion.choices[0] && completion.choices[0].message
-        ? completion.choices[0].message.content
-        : '';
-    const gen = safeParseJsonObject(text);
-    if (!gen || !Array.isArray(gen.questions)) {
+    const logUnreadable = (completion, text) => {
         const snippet = String(text || '').replace(/\s+/g, ' ');
         const gemini = completion && completion.gemini ? completion.gemini : {};
         console.error(
@@ -2171,6 +2187,46 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
             'head=' + snippet.slice(0, 500),
             'tail=' + (snippet.length > 500 ? snippet.slice(-200) : '')
         );
+    };
+
+    // First call: grid_in at the end, plus one spare when the bank is short.
+    // An exact follow-up puts the missing fill-in first and adds no spare.
+    const gridMissing = Math.max(0, gridTarget - countGridIn(questionsOut));
+    const gridAsk = isExactAsk
+        ? Math.min(askN, gridMissing)
+        : (gridMissing > 0 ? Math.min(askN, gridMissing + 1) : 0);
+    const question_types_plan = isExactAsk
+        ? continuationTypePlan(askN, gridAsk)
+        : Array.from({ length: askN }, (_, i) => (i >= askN - gridAsk ? 'grid_in' : 'mcq'));
+    if (isExactAsk) {
+        logImportant('[dbFirstSelectAndMaybeGenerateWithGpt] exact top-up ask', { askN, gridAsk, types: question_types_plan });
+    }
+
+    let batch;
+    try {
+        batch = await requestQuestionBatch({
+            askCount: askN,
+            types: question_types_plan,
+            extraNote: isExactAsk ? alreadyAcceptedNote(heldForPrompt, useLang) : '',
+            progressPercent: 42,
+        });
+    } catch (e) {
+        const detail = e && e.message ? e.message : String(e);
+        console.error('[dbFirstSelectAndMaybeGenerateWithGpt] model call failed:', detail);
+        if (questionsOut.length) {
+            logImportant('[dbFirstSelectAndMaybeGenerateWithGpt] keeping bank questions after model failure; count=', questionsOut.length);
+            return { questionsOut, generatedQuestions: [], generatedLesson: null, modelError: detail };
+        }
+        const provider = geminiApiKey() ? 'Gemini' : 'OpenAI';
+        return { error: { status: 500, body: { error: `${provider} API 调用失败`, detail } } };
+    }
+
+    const completion = batch.completion;
+    const text = batch.text;
+    const gen = batch.parsed;
+    const knowledge_point_ids_plan = batch.kpPlan;
+    if (!gen || !Array.isArray(gen.questions)) {
+        logUnreadable(completion, text);
         if (questionsOut.length) {
             logImportant('[dbFirstSelectAndMaybeGenerateWithGpt] keeping bank questions after unreadable model JSON; count=', questionsOut.length);
             return { questionsOut, generatedQuestions: [], generatedLesson: null, modelError: 'Failed to parse generated JSON' };
@@ -2179,46 +2235,19 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
     }
     progress('validating', 62, 'Validating generated questions');
 
-    // Map bilingual fields and options (mcq) or numeric answers (grid_in)
+    // Map bilingual fields and options (mcq) or numeric answers (grid_in).
+    // Hashes and structural keys accumulate so a top-up cannot repeat an accepted item.
     const existingHashes = new Set(questionsOut.map(q => q.content_options_hash).filter(Boolean));
-    const candidates = [];
-    for (let qi = 0; qi < gen.questions.length; qi++) {
-        const q = gen.questions[qi];
-        if (!q || (!q.content_en && !q.content_cn)) continue;
-        const shapeType = classifyQuestionShape(q, { extractOptions: extractBilingualOptions });
-        if (!shapeType) continue;
-        if (shapeType === 'grid_in') {
-            const answerEn = (q.answer_en || '').toString().trim();
-            const answerCn = (q.answer_cn || '').toString().trim();
-            if (!answerEn || !answerCn) continue;
-            const h = computeQuestionContentOptionsHash(q.content_en, [], 'grid_in', answerEn);
-            if (existingHashes.has(h)) continue;
-            existingHashes.add(h);
-            candidates.push({ ...q, __type: 'grid_in', __opt: null, content_options_hash: h });
-            continue;
-        }
-        const opt = extractBilingualOptions(q.options);
-        if (!opt) continue;
-        const h = computeQuestionContentOptionsHash(q.content_en, opt.en, 'mcq', q.answer_en);
-        if (existingHashes.has(h)) continue;
-        existingHashes.add(h);
-        candidates.push({ ...q, __type: 'mcq', __opt: opt, content_options_hash: h });
+    for (const q of (Array.isArray(alreadyAccepted) ? alreadyAccepted : [])) {
+        if (q && q.content_options_hash) existingHashes.add(String(q.content_options_hash));
     }
-
-    // Filter out candidates already in DB by content_options_hash (batch)
-    let inDb = new Set();
-    try {
-        const hashes = candidates.map(c => c.content_options_hash).filter(Boolean);
-        if (hashes.length) {
-            const r = await pool.query('SELECT content_options_hash FROM questions WHERE content_options_hash = ANY($1::text[])', [hashes]);
-            inDb = new Set((r.rows || []).map(x => x.content_options_hash));
-        }
-    } catch {
-        inDb = new Set();
-    }
-
-    const accepted = [];
     const batchStructuralKeys = new Set();
+    const rememberStructural = (q) => {
+        const sk = computeMetadataStructuralKey(normalizeQuestionMetadata(q && q.metadata) || null);
+        if (sk) batchStructuralKeys.add(sk);
+    };
+    for (const q of questionsOut) rememberStructural(q);
+    for (const q of (Array.isArray(alreadyAccepted) ? alreadyAccepted : [])) rememberStructural(q);
     let dbStructuralKeysEarly = new Set();
     try {
         dbStructuralKeysEarly = await fetchStructuralKeysInDb({
@@ -2228,22 +2257,83 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
     } catch {
         dbStructuralKeysEarly = new Set();
     }
-    for (const c of candidates) {
-        if (typeof c.answer_en !== 'string' || typeof c.answer_cn !== 'string') continue;
-        if (inDb.has(c.content_options_hash)) continue;
 
-        const meta = normalizeQuestionMetadata(c.metadata) || null;
-        const sk = computeMetadataStructuralKey(meta);
-        if (sk && (batchStructuralKeys.has(sk) || dbStructuralKeysEarly.has(sk))) continue;
-        if (sk) batchStructuralKeys.add(sk);
+    const takeCandidates = async (rawQuestions) => {
+        const candidates = [];
+        for (const q of (Array.isArray(rawQuestions) ? rawQuestions : [])) {
+            if (!q || (!q.content_en && !q.content_cn)) continue;
+            const shapeType = classifyQuestionShape(q, { extractOptions: extractBilingualOptions });
+            if (!shapeType) continue;
+            if (shapeType === 'grid_in') {
+                const answerEn = (q.answer_en || '').toString().trim();
+                const answerCn = (q.answer_cn || '').toString().trim();
+                if (!answerEn || !answerCn) continue;
+                const h = computeQuestionContentOptionsHash(q.content_en, [], 'grid_in', answerEn);
+                if (existingHashes.has(h)) continue;
+                existingHashes.add(h);
+                candidates.push({ ...q, __type: 'grid_in', __opt: null, content_options_hash: h });
+                continue;
+            }
+            const opt = extractBilingualOptions(q.options);
+            if (!opt) continue;
+            const h = computeQuestionContentOptionsHash(q.content_en, opt.en, 'mcq', q.answer_en);
+            if (existingHashes.has(h)) continue;
+            existingHashes.add(h);
+            candidates.push({ ...q, __type: 'mcq', __opt: opt, content_options_hash: h });
+        }
 
-        if (c.__type === 'grid_in') {
-            accepted.push({
-                type: 'grid_in',
-                question_type: 'grid_in',
+        let inDb = new Set();
+        try {
+            const hashes = candidates.map(c => c.content_options_hash).filter(Boolean);
+            if (hashes.length) {
+                const r = await pool.query('SELECT content_options_hash FROM questions WHERE content_options_hash = ANY($1::text[])', [hashes]);
+                inDb = new Set((r.rows || []).map(x => x.content_options_hash));
+            }
+        } catch {
+            inDb = new Set();
+        }
+
+        const acceptedNow = [];
+        for (const c of candidates) {
+            if (typeof c.answer_en !== 'string' || typeof c.answer_cn !== 'string') continue;
+            if (inDb.has(c.content_options_hash)) continue;
+
+            const meta = normalizeQuestionMetadata(c.metadata) || null;
+            const sk = computeMetadataStructuralKey(meta);
+            if (sk && (batchStructuralKeys.has(sk) || dbStructuralKeysEarly.has(sk))) continue;
+            if (sk) batchStructuralKeys.add(sk);
+
+            if (c.__type === 'grid_in') {
+                acceptedNow.push({
+                    type: 'grid_in',
+                    question_type: 'grid_in',
+                    content_cn: c.content_cn,
+                    content_en: c.content_en,
+                    options: null,
+                    content_options_hash: c.content_options_hash,
+                    metadata: meta,
+                    answer_cn: c.answer_cn,
+                    answer_en: c.answer_en,
+                    explanation_cn: c.explanation_cn,
+                    explanation_en: c.explanation_en,
+                    knowledge_point_id: c.knowledge_point_id,
+                });
+                continue;
+            }
+
+            const opt = c.__opt || extractBilingualOptions(c.options);
+            if (!opt) continue;
+            const optsEn = normalizeOptions(opt.en);
+            const optsZh = normalizeOptions(opt.zh);
+            if (!optsEn || optsEn.length !== 4 || !optsZh || optsZh.length !== 4) continue;
+            if (!optsEn.includes((c.answer_en || '').toString().trim()) || !optsZh.includes((c.answer_cn || '').toString().trim())) continue;
+
+            acceptedNow.push({
+                type: 'mcq',
+                question_type: 'mcq',
                 content_cn: c.content_cn,
                 content_en: c.content_en,
-                options: null,
+                options: { zh: optsZh, en: optsEn },
                 content_options_hash: c.content_options_hash,
                 metadata: meta,
                 answer_cn: c.answer_cn,
@@ -2252,58 +2342,40 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
                 explanation_en: c.explanation_en,
                 knowledge_point_id: c.knowledge_point_id,
             });
-            continue;
         }
+        return acceptedNow;
+    };
 
-        const opt = c.__opt || extractBilingualOptions(c.options);
-        if (!opt) continue;
-        const optsEn = normalizeOptions(opt.en);
-        const optsZh = normalizeOptions(opt.zh);
-        if (!optsEn || optsEn.length !== 4 || !optsZh || optsZh.length !== 4) continue;
-        if (!optsEn.includes((c.answer_en || '').toString().trim()) || !optsZh.includes((c.answer_cn || '').toString().trim())) continue;
-
-        accepted.push({
-            type: 'mcq',
-            question_type: 'mcq',
-            content_cn: c.content_cn,
-            content_en: c.content_en,
-            options: { zh: optsZh, en: optsEn },
-            content_options_hash: c.content_options_hash,
-            metadata: meta,
-            answer_cn: c.answer_cn,
-            answer_en: c.answer_en,
-            explanation_cn: c.explanation_cn,
-            explanation_en: c.explanation_en,
-            knowledge_point_id: c.knowledge_point_id,
-        });
-    }
-
-    // Enforce required knowledge_point_id distribution using the plan (by question index).
     const fallbackKpId = knowledgePointsForPrompt[0] ? Number(knowledgePointsForPrompt[0].id) : null;
     const kpRowById = new Map();
     for (const kp of (Array.isArray(knowledgePointsForPrompt) ? knowledgePointsForPrompt : [])) {
         if (kp && kp.id != null) kpRowById.set(Number(kp.id), kp);
     }
-    accepted.forEach((q, idx) => {
-        const planned = knowledge_point_ids_plan[idx];
-        if (Number.isInteger(planned) && (!allowedSet.size || allowedSet.has(planned))) {
-            q.knowledge_point_id = planned;
-        } else if (Number.isInteger(kpFilterId)) {
-            q.knowledge_point_id = kpFilterId;
-        } else {
-            const kpId = Number(q.knowledge_point_id);
-            if (Number.isInteger(kpId) && (!allowedSet.size || allowedSet.has(kpId))) {
-                q.knowledge_point_id = kpId;
+    const assignKnowledgePoints = (items, kpPlan) => {
+        (items || []).forEach((q, idx) => {
+            const planned = kpPlan && kpPlan[idx];
+            if (Number.isInteger(planned) && (!allowedSet.size || allowedSet.has(planned))) {
+                q.knowledge_point_id = planned;
+            } else if (Number.isInteger(kpFilterId)) {
+                q.knowledge_point_id = kpFilterId;
             } else {
-                q.knowledge_point_id = fallbackKpId;
+                const kpId = Number(q.knowledge_point_id);
+                if (Number.isInteger(kpId) && (!allowedSet.size || allowedSet.has(kpId))) {
+                    q.knowledge_point_id = kpId;
+                } else {
+                    q.knowledge_point_id = fallbackKpId;
+                }
             }
-        }
-        ensureQuestionFigure(q, {
-            kpRow: Number.isInteger(Number(q.knowledge_point_id))
-                ? kpRowById.get(Number(q.knowledge_point_id))
-                : null,
+            ensureQuestionFigure(q, {
+                kpRow: Number.isInteger(Number(q.knowledge_point_id))
+                    ? kpRowById.get(Number(q.knowledge_point_id))
+                    : null,
+            });
         });
-    });
+    };
+
+    const accepted = await takeCandidates(gen.questions);
+    assignKnowledgePoints(accepted, knowledge_point_ids_plan);
 
     // Rank candidates by distance to avoidMetadataObjects (farthest first).
     if (avoidMetadataObjects.length && accepted.length) {
@@ -2384,6 +2456,80 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
         });
     } catch {
         acceptedForInsert = accepted;
+    }
+
+    // FS-20261206-question-top-up: the first call keeps its spare ask. If the
+    // filtered set is still short, ask only for the gap. Fill-in slots come first.
+    let topUpAttempt = 0;
+    while (true) {
+        const spec = nextTopUpSpec({
+            missing,
+            acceptedCount: acceptedForInsert.length,
+            gridTarget,
+            gridHave: countGridIn(questionsOut) + countGridIn(acceptedForInsert),
+            attempt: topUpAttempt,
+            maxAttempts: MAX_QUESTION_TOP_UPS,
+            exactAsk: isExactAsk,
+        });
+        if (!spec) break;
+        topUpAttempt += 1;
+        logImportant('[dbFirstSelectAndMaybeGenerateWithGpt] top-up', {
+            attempt: topUpAttempt,
+            missingStill: spec.askN,
+            askN: spec.askN,
+            gridAsk: spec.gridAsk,
+            types: spec.types,
+        });
+        let nextBatch = null;
+        try {
+            nextBatch = await requestQuestionBatch({
+                askCount: spec.askN,
+                types: spec.types,
+                extraNote: alreadyAcceptedNote([...heldForPrompt, ...acceptedForInsert], useLang),
+                progressPercent: 58,
+            });
+        } catch (e) {
+            logImportant('[dbFirstSelectAndMaybeGenerateWithGpt] top-up model call failed:', e && e.message ? e.message : e);
+            break;
+        }
+        const nextGen = nextBatch && nextBatch.parsed;
+        if (!nextGen || !Array.isArray(nextGen.questions)) {
+            logUnreadable(nextBatch && nextBatch.completion, nextBatch && nextBatch.text);
+            logImportant('[dbFirstSelectAndMaybeGenerateWithGpt] top-up unreadable JSON');
+            continue;
+        }
+        const more = await takeCandidates(nextGen.questions);
+        assignKnowledgePoints(more, nextBatch.kpPlan);
+        let kept = more;
+        try {
+            const pcForTopUp = (() => {
+                try {
+                    const pc = getPinecone();
+                    if (!pc || typeof pc.queryByVector !== 'function') return null;
+                    return pc;
+                } catch {
+                    return null;
+                }
+            })();
+            kept = await dedupeQuestionsBeforeInsert({
+                questions: more,
+                pcClient: pcForTopUp,
+                userIds: studentUserIds,
+                gradeId: Number(gradeId),
+                subjectId: Number(subjectId),
+                cfgOverride: dedupeCfgOverride,
+            });
+        } catch {
+            kept = more;
+        }
+        const added = Array.isArray(kept) ? kept.length : 0;
+        if (added) acceptedForInsert = acceptedForInsert.concat(kept);
+        logImportant('[dbFirstSelectAndMaybeGenerateWithGpt] top-up result', {
+            attempt: topUpAttempt,
+            added,
+            total: acceptedForInsert.length,
+            need: missing,
+        });
     }
 
     return {
@@ -3252,6 +3398,8 @@ app.post('/api/generate/diagnostic__legacy', async (req, res) => {
                     const relaxed = clamp01(Math.max(Number(baseQuestionDedupeCfg.threshold) || 0.9, 0.9) + (Number(relaxStep) || 0) * 0.04);
                     const regenRes = await dbFirstSelectAndMaybeGenerateWithGpt({
                         numQuestions: Math.max(1, Math.min(20, Number(needCount) || 1)),
+                        exactAsk: true,
+                        alreadyAccepted: [...(questionsOut || []), ...(returnPool || [])],
                         studentUserIds,
                         gradeId: useGradeId,
                         subjectId: useSubjectId,
@@ -3293,9 +3441,11 @@ app.post('/api/generate/diagnostic__legacy', async (req, res) => {
                 const metadataThreshold = clamp01(Math.max(Number(metadataThresholdBase) || 0.9, 0.9) + relaxStep * 0.04) ?? 0.95;
                 const semanticThreshold = clamp01(Math.max(Number(semanticThresholdBase) || 0.92, 0.92) + relaxStep * 0.03) ?? 0.96;
 
-                // If pool is too small, try regenerating more.
-                if (!Array.isArray(returnPool) || returnPool.length < (numQuestions - questionsOut.length)) {
-                    await maybeRegenerate(numQuestions - questionsOut.length, relaxStep);
+                // If pool is too small, ask only for the gap still missing.
+                const stillNeeded = numQuestions - questionsOut.length;
+                const poolHave = Array.isArray(returnPool) ? returnPool.length : 0;
+                if (poolHave < stillNeeded) {
+                    await maybeRegenerate(Math.max(1, stillNeeded - poolHave), relaxStep);
                 }
 
                 const beforeLen = questionsOut.length;

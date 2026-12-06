@@ -883,6 +883,8 @@ function registerDiagnosticRoutes({ app, deps }) {
                         const regenRes = await dbFirstSelectAndMaybeGenerateWithGpt({
                             numQuestions: Math.max(1, Math.min(20, Number(needCount) || 1)),
                             gridInTarget: Math.max(0, Number(gridNeed) || 0),
+                            exactAsk: true,
+                            alreadyAccepted: [...(questionsOut || []), ...(returnPool || [])],
                             studentUserIds,
                             gradeId: useGradeId,
                             subjectId: useSubjectId,
@@ -944,7 +946,12 @@ function registerDiagnosticRoutes({ app, deps }) {
                         ? (availGrid < left.grid_in || availMcq < left.mcq)
                         : unused.length < (numQuestions - questionsOut.length);
                     if (poolShort) {
-                        await maybeRegenerate(numQuestions - questionsOut.length, relaxStep, Math.max(0, left.grid_in));
+                        const gapGrid = Math.max(0, left.grid_in - availGrid);
+                        const gapMcq = Math.max(0, left.mcq - availMcq);
+                        const gap = strictQuota
+                            ? (gapGrid + gapMcq)
+                            : Math.max(0, (numQuestions - questionsOut.length) - unused.length);
+                        await maybeRegenerate(Math.max(1, gap), relaxStep, strictQuota ? gapGrid : Math.max(0, left.grid_in));
                     }
 
                     const beforeLen = questionsOut.length;
