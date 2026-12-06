@@ -74,6 +74,18 @@ describe('questionFigure', () => {
         ensureQuestionFigure(q, { kpRow: { name_cn: '三位数加减（竖式）', name_en: 'column' } });
         expect(q.metadata.figure.op).toBe('-');
     });
+
+    it('draws a minus column for subtraction within 1000, including 1000', () => {
+        const q = { metadata: { type: 'subtraction', nums: [1000, 175] } };
+        ensureQuestionFigure(q, { kpRow: { name_cn: '1000以内的减法', name_en: 'Subtraction within 1000' } });
+        expect(q.metadata.figure).toMatchObject({ kind: 'vertical_arith', op: '-', top: 1000, bottom: 175 });
+    });
+
+    it('does not turn an addition item on the subtraction point into a minus column', () => {
+        const q = { metadata: { type: 'addition', nums: [240, 160] } };
+        ensureQuestionFigure(q, { kpRow: { name_cn: '1000以内的减法', name_en: 'Subtraction within 1000' } });
+        expect(q.metadata.figure).toBeUndefined();
+    });
 });
 
 describe('ensureFigureCoverageInPlan', () => {
@@ -118,6 +130,17 @@ describe('ensureFigureCoverageInPlan', () => {
         const plan = ensureVerticalAndAreaInPlan([1, 2, 3, 1, 2], kps, { enabled: true });
         expect(plan).toContain(4312);
         expect(plan).toContain(99);
+    });
+
+    it('reserves the subtraction-within-1000 point for the column when it exists', () => {
+        const withSub = [
+            ...kps,
+            { id: 4315, name_cn: '1000以内的减法', name_en: 'Subtraction within 1000' },
+        ];
+        const plan = ensureVerticalAndAreaInPlan([1, 2, 3, 1, 2], withSub, { enabled: true });
+        expect(plan).toContain(4315);
+        expect(plan).toContain(99);
+        expect(plan).not.toContain(4312);
     });
 
     it('shouldForceFigureCoverage only for math G3/G4', () => {

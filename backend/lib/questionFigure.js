@@ -65,10 +65,20 @@ function parseFigure(raw) {
     return null;
 }
 
+function kpBlob(kp) {
+    if (!kp) return '';
+    return `${kp.name_cn || ''} ${kp.name_en || ''} ${kp.name || ''}`;
+}
+
+function kpIsSubtractionWithin1000(kp) {
+    return /1000以内的减法|subtraction within 1000/i.test(kpBlob(kp));
+}
+
 function kpIsColumnAddSub(kp) {
     if (!kp) return false;
-    const blob = `${kp.name_cn || ''} ${kp.name_en || ''} ${kp.name || ''}`;
+    const blob = kpBlob(kp);
     // Not bare "竖式/规范" algorithm KPs (place value, mixed ops, etc.).
+    if (kpIsSubtractionWithin1000(kp)) return true;
     if (/三位数加减/.test(blob)) return true;
     return /three-digit.*(add|sub)|3-digit add\/sub|column.*(add|sub)/i.test(blob);
 }
@@ -101,8 +111,30 @@ function isThreeDigitPair(nums) {
     return true;
 }
 
-function synthesizeVertical(meta) {
+function isWithin1000SubtractionPair(nums) {
+    if (!nums || nums.length < 2) return false;
+    const top = nums[0];
+    const bottom = nums[1];
+    if (!isFiniteNum(top) || !isFiniteNum(bottom)) return false;
+    if (top !== Math.trunc(top) || bottom !== Math.trunc(bottom)) return false;
+    if (top < 0 || top > 1000 || bottom < 0 || bottom > 1000) return false;
+    return top >= bottom;
+}
+
+function synthesizeVertical(meta, { forceSub = false } = {}) {
     const nums = readNums(meta);
+    if (forceSub) {
+        if (arithOp(meta) === '+') return null;
+        if (!isWithin1000SubtractionPair(nums)) return null;
+        return {
+            kind: 'vertical_arith',
+            top: nums[0],
+            bottom: nums[1],
+            op: '-',
+            show_result: false,
+            unit: meta.unit != null ? String(meta.unit) : undefined,
+        };
+    }
     const op = arithOp(meta);
     if (!op || !isThreeDigitPair(nums)) return null;
     return {
@@ -153,13 +185,14 @@ function ensureQuestionFigure(q, { kpRow = null } = {}) {
         ? { ...q.metadata }
         : {};
     const existing = parseFigure(meta.figure);
+    const forceSub = kpIsSubtractionWithin1000(kpRow);
     const wantVertical = kpIsColumnAddSub(kpRow);
     const wantArea = kpIsPerimeterArea(kpRow);
 
     if (wantVertical) {
-        const fig = synthesizeVertical(meta);
+        const fig = synthesizeVertical(meta, { forceSub });
         if (fig) meta.figure = fig;
-        else if (existing && existing.kind === 'vertical_arith' && arithOp(meta) && isThreeDigitPair(readNums(meta).length >= 2 ? readNums(meta) : [existing.top, existing.bottom])) {
+        else if (!forceSub && existing && existing.kind === 'vertical_arith' && arithOp(meta) && isThreeDigitPair(readNums(meta).length >= 2 ? readNums(meta) : [existing.top, existing.bottom])) {
             existing.op = arithOp(meta);
             meta.figure = existing;
         } else {
@@ -198,6 +231,7 @@ module.exports = {
     parseFigure,
     ensureQuestionFigure,
     kpIsColumnAddSub,
+    kpIsSubtractionWithin1000,
     kpIsPerimeterArea,
     synthesizeVertical,
     synthesizeArea,

@@ -14,7 +14,8 @@ Quality rules (do internally, do NOT output your work):
 If a knowledge point involves shape recognition / geometry identification (naming a shape by properties), do NOT use photos. Prefer descriptive features in text. Example: "A shape with four right angles and four equal sides is called what?"
 
 NEVER use photo URLs or external images. For app-drawn figures, put structured JSON in metadata.figure (frontend draws SVG):
-- 3-digit / column add-sub (KP names like 三位数加减（竖式） / 3-digit add/sub): REQUIRE metadata.figure = {"kind":"vertical_arith","op":"add"|"sub","top":"456","bottom":"378"} matching metadata.nums; stem may say to compute the vertical problem; answer must equal the exact result.
+- 3-digit / column add-sub (KP names like 三位数加减（竖式） / 3-digit add/sub): REQUIRE metadata.figure = {"kind":"vertical_arith","op":"add"|"sub","top":"456","bottom":"378"} matching metadata.nums; stem may say to compute the vertical problem; answer must equal the exact result. Subtraction items use op "sub" and a minus column, not only addition.
+- Subtraction within 1000 (KP name 1000以内的减法): subtraction only. Both numbers are whole numbers from 0 through 1000 and the first is greater than or equal to the second. REQUIRE metadata.type "subtraction" and metadata.figure = {"kind":"vertical_arith","op":"sub","top":"842","bottom":"175"}. Do not write an addition column.
 - Perimeter & area KP: prefer ask=area with {"kind":"rectangle"|"square"|"triangle","length"|"base":n,"width"|"height":n,"unit":"cm","ask":"area"}; put dimensions on the figure; do NOT generate volume/surface-area items for this KP. Circle figures may label radius/diameter only (no π area).
 - Optional for other measurement items: rectangle/triangle/circle figures with labeled dims.
 
@@ -31,7 +32,8 @@ If the question is about a specific bar chart, pie chart, or line graph with dat
 图形命名/辨认题不要用照片，优先用文字描述性质。例如：“四个角都是直角，且四条边都相等的图形是什么？”
 
 禁止照片 URL。需要竖式或标注尺寸时，把结构化 JSON 写入 metadata.figure（前端画 SVG）：
-- 三位数加减（竖式）等：必须有 metadata.figure={"kind":"vertical_arith","op":"add"|"sub","top":"...","bottom":"..."}，与 nums 一致，答案为精确计算结果。
+- 三位数加减（竖式）等：必须有 metadata.figure={"kind":"vertical_arith","op":"add"|"sub","top":"...","bottom":"..."}，与 nums 一致，答案为精确计算结果。减法题的 op 必须是 "sub"，竖式用减号，不要只出加法。
+- 1000以内的减法：只出减法。两个数都是 0 到 1000 的整数，被减数不小于减数。metadata.type 必须是 "subtraction"，并且必须有 metadata.figure={"kind":"vertical_arith","op":"sub","top":"842","bottom":"175"}。不要画成加法竖式。
 - 周长与面积：优先面积题，用 rectangle/square/triangle 并在图上标长宽或底高；不要出体积/表面积。圆可标半径/直径，不出圆面积 π。
 
 如果题目是关于具体的柱状图/条形图、饼图或折线图数据（不是问“什么是柱状图”这类定义题），不要用照片。把数据系列写进 metadata.chart，前端会画图。没有 metadata.chart 时，不要写“看图/见下图”。`,

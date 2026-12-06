@@ -100,6 +100,8 @@ def _kp_is_column_add_sub(kp: dict[str, Any] | None) -> bool:
     blob = f"{kp.get('name_cn') or ''} {kp.get('name_en') or ''} {kp.get('name') or ''}"
     low = blob.lower()
     # Not bare "竖式/规范" algorithm KPs (place value, mixed ops, etc.).
+    if "1000以内的减法" in blob or "subtraction within 1000" in low:
+        return True
     if "三位数加减" in blob:
         return True
     return bool(
@@ -149,12 +151,45 @@ def _is_three_digit_pair(nums: list[float]) -> bool:
     return True
 
 
-def _synthesize_vertical(meta: dict[str, Any]) -> dict[str, Any] | None:
+def _is_within_1000_subtraction_pair(nums: list[float]) -> bool:
+    if len(nums) < 2:
+        return False
+    top, bottom = nums[0], nums[1]
+    if not _finite(top) or not _finite(bottom) or top != int(top) or bottom != int(bottom):
+        return False
+    if not (0 <= int(top) <= 1000 and 0 <= int(bottom) <= 1000):
+        return False
+    return int(top) >= int(bottom)
+
+
+def _kp_is_subtraction_within_1000(kp: dict[str, Any] | None) -> bool:
+    if not kp:
+        return False
+    blob = f"{kp.get('name_cn') or ''} {kp.get('name_en') or ''}"
+    return ("1000以内的减法" in blob) or ("subtraction within 1000" in blob.lower())
+
+
+def _synthesize_vertical(meta: dict[str, Any], *, force_sub: bool = False) -> dict[str, Any] | None:
     nums = _read_nums(meta)
+    if force_sub:
+        if _arith_op(meta) == "+":
+            return None
+        if not _is_within_1000_subtraction_pair(nums):
+            return None
+        out: dict[str, Any] = {
+            "kind": "vertical_arith",
+            "top": nums[0],
+            "bottom": nums[1],
+            "op": "-",
+            "show_result": False,
+        }
+        if meta.get("unit") is not None:
+            out["unit"] = str(meta.get("unit"))
+        return out
     op = _arith_op(meta)
     if op is None or not _is_three_digit_pair(nums):
         return None
-    out: dict[str, Any] = {
+    out = {
         "kind": "vertical_arith",
         "top": nums[0],
         "bottom": nums[1],
@@ -202,9 +237,10 @@ def ensure_question_figure(
     want_area = chosen == FORM_AREA or (form is None and not want_vertical and _kp_is_perimeter_area(kp_row))
 
     existing = parse_figure(meta.get("figure"))
+    force_sub = _kp_is_subtraction_within_1000(kp_row)
     if want_vertical:
-        fig = _synthesize_vertical(meta)
-        if fig is None and existing and existing.get("kind") == "vertical_arith":
+        fig = _synthesize_vertical(meta, force_sub=force_sub)
+        if fig is None and not force_sub and existing and existing.get("kind") == "vertical_arith":
             # Keep a model figure only when the operation and digits are legal.
             op = _arith_op(meta)
             nums = _read_nums(meta) or [existing.get("top"), existing.get("bottom")]

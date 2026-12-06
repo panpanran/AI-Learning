@@ -16,7 +16,11 @@ FORM_PLAIN = "plain"
 FORM_FORMULA = "formula"
 FORM_CHART = "chart"
 
-_COLUMN = re.compile(r"三位数加减|three-digit.*(add|sub)|3-digit add/sub|column.*(add|sub)", re.I)
+_COLUMN = re.compile(
+    r"1000以内的减法|subtraction within 1000|三位数加减|three-digit.*(add|sub)|3-digit add/sub|column.*(add|sub)",
+    re.I,
+)
+_SUB_1000 = re.compile(r"1000以内的减法|subtraction within 1000", re.I)
 _AREA = re.compile(r"周长与面积|perimeter\s*&\s*area|perimeter and area", re.I)
 _FORMULA = re.compile(r"公式|formula", re.I)
 _CHART = re.compile(r"统计图|条形图|折线图|饼图|chart|bar graph|pie chart", re.I)
@@ -52,10 +56,13 @@ def _kp_by_id(kp_list: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
 
 
 def _find_id(by_id: dict[int, dict[str, Any]], form: str) -> int | None:
+    fallback = None
     for kid, kp in by_id.items():
-        if form_for_kp(kp) == form:
+        if form == FORM_VERTICAL and _SUB_1000.search(_blob(kp)):
             return kid
-    return None
+        if form_for_kp(kp) == form and fallback is None:
+            fallback = kid
+    return fallback
 
 
 def plan_question_forms(

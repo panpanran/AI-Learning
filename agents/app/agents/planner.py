@@ -47,6 +47,8 @@ def is_figure_coverage_kp(kp: dict[str, Any] | None) -> bool:
     if not blob:
         return False
     # Do NOT match bare "竖式/规范" algorithm KPs — only the dedicated column ± KP.
+    if re.search(r"1000以内的减法|subtraction within 1000", blob, re.I):
+        return True
     if re.search(r"三位数加减", blob):
         return True
     if re.search(r"three-digit.*(add|sub)|3-digit add/sub|column.*(add|sub)", blob, re.I):
