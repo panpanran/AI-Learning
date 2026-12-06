@@ -3,6 +3,7 @@ const {
     generateJsonWithGemini,
     completeQuestionGeneration,
     isFailoverResponse,
+    parseLooseJsonObject,
 } = require('../lib/geminiGenerate');
 const { createGenerationProgress, updateGenerationProgress } = require('../lib/generationProgress');
 
@@ -143,6 +144,68 @@ describe('Gemini question generation fallback', () => {
         expect(result.thoughtParts).toBe(1);
         expect(result.thoughtTokens).toBe(5);
         expect(result.outputTokens).toBe(20);
+    });
+
+    it('repairs a missing colon and keeps that model reply', async () => {
+        const broken = '{ "id": 1, "type" "mcq", "content_en": "467 + 258" }';
+        let calls = 0;
+        const fetchImpl = async () => {
+            calls += 1;
+            return {
+                ok: true,
+                status: 200,
+                text: async () => JSON.stringify({
+                    candidates: [{
+                        finishReason: 'STOP',
+                        content: { parts: [{ text: broken }] },
+                    }],
+                }),
+            };
+        };
+
+        const result = await generateJsonWithGemini({
+            apiKey: 'test-key',
+            messages: [{ role: 'user', content: 'make questions' }],
+            fetchImpl,
+            models: ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'],
+        });
+
+        expect(calls).toBe(1);
+        expect(result.model).toBe('gemini-3.5-flash-lite');
+        expect(parseLooseJsonObject(result.text).value.type).toBe('mcq');
+    });
+
+    it('tries the next model when the reply is not JSON', async () => {
+        const seen = [];
+        const fetchImpl = async (url) => {
+            if (String(url).includes('gemini-3.5-flash-lite')) {
+                return {
+                    ok: true,
+                    status: 200,
+                    text: async () => JSON.stringify({
+                        candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'not json' }] } }],
+                    }),
+                };
+            }
+            return {
+                ok: true,
+                status: 200,
+                text: async () => JSON.stringify({
+                    candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"questions":[]}' }] } }],
+                }),
+            };
+        };
+
+        const result = await generateJsonWithGemini({
+            apiKey: 'test-key',
+            messages: [{ role: 'user', content: 'make questions' }],
+            onModel: (model) => seen.push(model),
+            fetchImpl,
+            models: ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'],
+        });
+
+        expect(seen).toEqual(['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']);
+        expect(result.model).toBe('gemini-3.1-flash-lite');
     });
 
     it('stops on an invalid key instead of trying a weaker model', async () => {

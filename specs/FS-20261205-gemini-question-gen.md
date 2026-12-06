@@ -76,8 +76,9 @@ Add a Gemini JSON client with the model chain. Call it from the shared question-
 
 ### Error / result shape
 
-- Quota, missing model, temporary outage, and a model that does not answer within 60 seconds try the next model. The 60 second limit is a race, so a fetch that ignores abort still moves on.
+- Quota, missing model, temporary outage, and a model that does not answer within 90 seconds try the next model. The 90 second limit is a race, so a fetch that ignores abort still moves on.
 - Each Gemini reply logs one line: model, finish reason, character count, part count, thought-part count, and prompt/output/thought tokens. An unreadable question JSON also logs the first 500 and last 200 characters.
+- A reply that is JSON except for a missing colon after a key, or a trailing comma, is repaired and kept. A reply that is still not JSON tries the next model.
 - If the model chain fails and the question bank already selected some questions, those questions are returned. An empty result marks the progress job failed.
 - A proxy 502/504 or a dropped page request keeps the page waiting on that same progress job. A real failure shows “Question generation failed” / “题目生成失败”, with a retry.
 - Auth and other client errors fail the request.

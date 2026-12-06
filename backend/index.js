@@ -45,31 +45,9 @@ const crypto = require('crypto');
 const OpenAI = require('openai');
 const Ajv = require('ajv');
 
-function stripJsonCodeFences(text) {
-    const s = (text == null ? '' : String(text)).trim();
-    // Remove common markdown code fences
-    return s
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```\s*$/i, '')
-        .trim();
-}
-
 function safeParseJsonObject(text) {
-    const raw = stripJsonCodeFences(text);
-    if (!raw) return null;
-    // Try as-is
-    try {
-        return JSON.parse(raw);
-    } catch { }
-
-    // Try extracting the outermost JSON object
-    const m = raw.match(/\{[\s\S]*\}/);
-    if (m && m[0]) {
-        try {
-            return JSON.parse(m[0]);
-        } catch { }
-    }
-    return null;
+    const parsed = parseLooseJsonObject(text);
+    return parsed ? parsed.value : null;
 }
 
 async function createChatCompletionJson(aiClient, params) {
@@ -119,7 +97,7 @@ const {
     updateGenerationProgress,
     getGenerationProgress,
 } = require('./lib/generationProgress');
-const { completeQuestionGeneration, geminiApiKey } = require('./lib/geminiGenerate');
+const { completeQuestionGeneration, geminiApiKey, parseLooseJsonObject } = require('./lib/geminiGenerate');
 
 app.post('/api/generation-progress', (req, res) => {
     const { token, kind } = req.body || {};

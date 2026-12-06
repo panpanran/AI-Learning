@@ -17,7 +17,7 @@ function geminiModelTimeoutMs(override) {
     const chosen = override == null ? process.env.GEMINI_MODEL_TIMEOUT_MS : override;
     const parsed = Number(chosen);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
-    return 60000;
+    return 90000;
 }
 
 function isAbortError(err) {
@@ -61,6 +61,87 @@ function summarizeGeminiCandidate(body) {
         outputTokens: Number(usage.candidatesTokenCount) || 0,
         thoughtTokens: Number(usage.thoughtsTokenCount) || 0,
     };
+}
+
+function repairLooseJson(text) {
+    const s = String(text || '');
+    let out = '';
+    let inString = false;
+    let escape = false;
+    let expectKey = false;
+    const stack = [];
+    for (let i = 0; i < s.length; i++) {
+        const ch = s[i];
+        if (inString) {
+            out += ch;
+            if (escape) {
+                escape = false;
+                continue;
+            }
+            if (ch === '\\') {
+                escape = true;
+                continue;
+            }
+            if (ch === '"') {
+                inString = false;
+                if (expectKey) {
+                    let j = i + 1;
+                    while (j < s.length && /\s/.test(s[j])) j++;
+                    const next = s[j];
+                    if (next && next !== ':' && next !== ',' && next !== '}' && next !== ']') out += ':';
+                    expectKey = false;
+                }
+            }
+            continue;
+        }
+        if (ch === '"') {
+            inString = true;
+            out += ch;
+            continue;
+        }
+        if (ch === '{' || ch === '[') {
+            stack.push(ch);
+            expectKey = ch === '{';
+            out += ch;
+            continue;
+        }
+        if (ch === '}' || ch === ']') {
+            stack.pop();
+            expectKey = false;
+            out += ch;
+            continue;
+        }
+        if (ch === ',') {
+            let j = i + 1;
+            while (j < s.length && /\s/.test(s[j])) j++;
+            if (s[j] === '}' || s[j] === ']') continue;
+            expectKey = stack[stack.length - 1] === '{';
+            out += ch;
+            continue;
+        }
+        if (ch === ':') expectKey = false;
+        out += ch;
+    }
+    return out;
+}
+
+function parseLooseJsonObject(text) {
+    const stripped = String(text || '').trim()
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```\s*$/i, '')
+        .trim();
+    if (!stripped) return null;
+    const body = stripped.startsWith('{') ? stripped : ((stripped.match(/\{[\s\S]*\}/) || [])[0] || stripped);
+    try {
+        const value = JSON.parse(body);
+        if (value && typeof value === 'object') return { value, text: body, repaired: false };
+    } catch { /* try the repaired form */ }
+    const repaired = repairLooseJson(body);
+    try {
+        const value = JSON.parse(repaired);
+        if (value && typeof value === 'object') return { value, text: repaired, repaired: true };
+    } catch { /* still not JSON */ }
+    return null;
 }
 
 function logGeminiResponse(model, text, summary) {
@@ -185,7 +266,16 @@ async function generateJsonWithGemini({
             const text = textFromGeminiBody(parsed);
             const summary = summarizeGeminiCandidate(parsed);
             logGeminiResponse(model, text, summary);
-            if (text.trim()) return { model, text, ...summary };
+            const loose = parseLooseJsonObject(text);
+            if (loose) {
+                if (loose.repaired) console.log('[gemini] repaired json', model);
+                return { model, text: loose.text, ...summary };
+            }
+            if (text.trim()) {
+                lastError = new Error(`Gemini ${model} returned unreadable JSON`);
+                console.log('[gemini] unreadable json', model, 'finish=' + (summary.finishReason || 'none'));
+                continue;
+            }
             lastError = new Error(`Gemini ${model} returned no text`);
             console.log('[gemini] empty text', model, 'finish=' + (summary.finishReason || 'none'));
             continue;
@@ -242,4 +332,5 @@ module.exports = {
     isFailoverResponse,
     generateJsonWithGemini,
     completeQuestionGeneration,
+    parseLooseJsonObject,
 };
