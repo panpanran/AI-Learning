@@ -17,7 +17,7 @@ function geminiModelTimeoutMs(override) {
     const chosen = override == null ? process.env.GEMINI_MODEL_TIMEOUT_MS : override;
     const parsed = Number(chosen);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
-    return 90000;
+    return 60000;
 }
 
 function isAbortError(err) {
@@ -159,7 +159,15 @@ function logGeminiResponse(model, text, summary) {
     );
 }
 
-function toGeminiRequest(messages, temperature, maxOutputTokens) {
+function thinkingLevelForModel(model) {
+    const id = String(model || '');
+    // 3.8 Flash cannot use MINIMAL; LOW is its fastest setting. 3.6 can turn thinking nearly off.
+    if (id === 'gemini-3.8-flash') return 'LOW';
+    if (id.startsWith('gemini-3')) return 'MINIMAL';
+    return null;
+}
+
+function toGeminiRequest(messages, temperature, maxOutputTokens, model) {
     const list = Array.isArray(messages) ? messages : [];
     const system = list
         .filter((message) => message && message.role === 'system')
@@ -180,6 +188,8 @@ function toGeminiRequest(messages, temperature, maxOutputTokens) {
             responseMimeType: 'application/json',
         },
     };
+    const thinkingLevel = thinkingLevelForModel(model);
+    if (thinkingLevel) body.generationConfig.thinkingConfig = { thinkingLevel };
     if (system && contents.length) {
         body.systemInstruction = { parts: [{ text: system }] };
     }
@@ -221,7 +231,13 @@ async function generateJsonWithGemini({
         });
         let response;
         try {
-            console.log('[gemini] request', model, 'maxOutputTokens=' + Math.max(1, Number(maxOutputTokens) || 5000));
+            const thinkingLevel = thinkingLevelForModel(model);
+            console.log(
+                '[gemini] request',
+                model,
+                'maxOutputTokens=' + Math.max(1, Number(maxOutputTokens) || 5000),
+                'thinking=' + (thinkingLevel || 'default')
+            );
             const pending = Promise.resolve(fetchFn(
                 `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
                 {
@@ -230,7 +246,7 @@ async function generateJsonWithGemini({
                         'Content-Type': 'application/json',
                         'x-goog-api-key': key,
                     },
-                    body: JSON.stringify(toGeminiRequest(messages, temperature, maxOutputTokens)),
+                    body: JSON.stringify(toGeminiRequest(messages, temperature, maxOutputTokens, model)),
                     signal: controller.signal,
                 }
             )).catch((err) => {
@@ -283,6 +299,10 @@ async function generateJsonWithGemini({
         const failure = new Error(`Gemini ${model} HTTP ${response.status}: ${raw.slice(0, 400)}`);
         failure.status = response.status;
         lastError = failure;
+        if (response.status === 400 && /thinking/i.test(raw)) {
+            console.log('[gemini] thinking level rejected', model);
+            continue;
+        }
         if (isFailoverResponse(response.status, raw)) continue;
         throw failure;
     }

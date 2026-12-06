@@ -76,7 +76,9 @@ Add a Gemini JSON client with the model chain. Call it from the shared question-
 
 ### Error / result shape
 
-- Quota, missing model, temporary outage, and a model that does not answer within 90 seconds try the next model. The 90 second limit is a race, so a fetch that ignores abort still moves on.
+- Quota, missing model, temporary outage, and a model that does not answer within 60 seconds try the next model. The 60 second limit is a race, so a fetch that ignores abort still moves on.
+- Question generation asks `gemini-3.8-flash` for thinking level `LOW` and the later Gemini 3 models for `MINIMAL`. These models have no fully off switch. A 400 that rejects the thinking level tries the next model.
+- When the student starts a diagnostic, the page speaks “生成题目中，请闭眼休息” in Chinese, or “Generating questions. Please close your eyes and rest.” when the chosen language or subject is English. When questions are ready, it speaks “题目已生成，请开始答题” or “Questions are ready. Please start answering.” Waking the screen plays the line that matches the current state: still generating, or questions ready and not yet heard.
 - Each Gemini reply logs one line: model, finish reason, character count, part count, thought-part count, and prompt/output/thought tokens. An unreadable question JSON also logs the first 500 and last 200 characters.
 - A reply that is JSON except for a missing colon after a key, or a trailing comma, is repaired and kept. A reply that is still not JSON tries the next model.
 - If the model chain fails and the question bank already selected some questions, those questions are returned. An empty result marks the progress job failed.
@@ -117,15 +119,15 @@ Add a Gemini JSON client with the model chain. Call it from the shared question-
 
 ## 10. As-built (fill after code)
 
-**What shipped:** Express question generation uses the Gemini chain when `GEMINI_API_KEY` is set. The progress job keeps `model`, and the progress page shows it.
-**How to run / verify:** `cd backend; npm test` — 77 passed, including the abort-ignored timeout test. `cd frontend; npm run build` succeeded.
-**Known limits / deltas vs plan:** This fix is local until the next push. On 2026-12-05 21:04 ET, production logged `[gemini] request gemini-3.8-flash` and never logged a timeout; the page then showed the empty lesson prompt because the gateway closed the request. Python agents and the legacy diagnostic route still call OpenAI.
+**What shipped:** Express question generation uses the Gemini chain when `GEMINI_API_KEY` is set. The progress job keeps `model`, and the progress page shows it. Each model waits 60 seconds. `gemini-3.8-flash` is asked for thinking level `LOW`; later Gemini 3 models are asked for `MINIMAL`. Starting a diagnostic speaks the rest line in the selected language; ready questions speak the start-answering line, including after the screen wakes.
+**How to run / verify:** `cd backend; npx vitest run test/geminiGenerate.test.js` — 11 passed, logs showed `thinking=LOW` then `thinking=MINIMAL`. `cd frontend; npm run build` succeeded on 2026-12-06.
+**Known limits / deltas vs plan:** Gemini 3.8 cannot turn thinking fully off. A tablet may still block speech until the student has tapped the page once. Python agents and the legacy diagnostic route still call OpenAI.
 
 ## 11. Evidence notes (fill after code / PR)
 
-- Commands run: `cd backend; npm test` and `cd frontend; npm run build` on 2026-12-05
-- Output / CI link: vitest 11 files, 77 tests passed, exit 0; frontend vite build exit 0
-- Review notes: no PR yet  
+- Commands run: `cd backend; npx vitest run test/geminiGenerate.test.js` and `cd frontend; npm run build` on 2026-12-06
+- Output / CI link: vitest 11 passed, exit 0; frontend vite build exit 0 (`dist/assets/index-Bu5WfsHF.js` locally)
+- Review notes: pushed on master; no separate PR  
 
 ## 12. Follow-ups (each needs its own FS later)
 

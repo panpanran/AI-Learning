@@ -208,6 +208,33 @@ describe('Gemini question generation fallback', () => {
         expect(result.model).toBe('gemini-3.1-flash-lite');
     });
 
+    it('uses the fastest thinking level each Flash model allows', async () => {
+        const levels = [];
+        const fetchImpl = async (url, options) => {
+            const body = JSON.parse(options.body);
+            levels.push(body.generationConfig.thinkingConfig.thinkingLevel);
+            if (String(url).includes('gemini-3.8-flash')) {
+                return { ok: false, status: 429, text: async () => 'RESOURCE_EXHAUSTED' };
+            }
+            return {
+                ok: true,
+                status: 200,
+                text: async () => JSON.stringify({
+                    candidates: [{ content: { parts: [{ text: '{"questions":[]}' }] } }],
+                }),
+            };
+        };
+
+        await generateJsonWithGemini({
+            apiKey: 'test-key',
+            messages: [{ role: 'user', content: 'make questions' }],
+            fetchImpl,
+            models: ['gemini-3.8-flash', 'gemini-3.6-flash'],
+        });
+
+        expect(levels).toEqual(['LOW', 'MINIMAL']);
+    });
+
     it('stops on an invalid key instead of trying a weaker model', async () => {
         let calls = 0;
         const fetchImpl = async () => {

@@ -13,6 +13,7 @@ import { parseQuestionChart, displayQuestionStem } from './parseQuestionChart'
 import { parseQuestionFigure } from './parseQuestionFigure'
 import GenerationProgressBar from './GenerationProgressBar'
 import { beginGenerationProgress, fetchGenerationProgress, watchGenerationJob, type GenerationProgressState } from './generationProgress'
+import { speakText } from './speakText'
 import './index.css'
 
 function feDiagLog(...args: any[]) {
@@ -236,6 +237,19 @@ function App() {
     }, [hasSelected, selectedSubject])
 
     const effectiveLang = (lockedLangForSubject || (i18n.language === 'zh' ? 'zh' : 'en')) as 'zh' | 'en'
+    const voiceLang = useMemo(() => {
+        const nameEn = selectedSubject?.name_en != null ? String(selectedSubject.name_en) : ''
+        const nameZh = selectedSubject?.name_zh != null ? String(selectedSubject.name_zh) : ''
+        const code = selectedSubject?.subject_code != null ? String(selectedSubject.subject_code) : ''
+        const s = `${nameEn} ${nameZh} ${code}`.toLowerCase()
+        if (s.includes('chinese') || s.includes('语文') || s.includes('中文')) return 'zh' as const
+        if (s.includes('english') || s.includes('英语')) return 'en' as const
+        return (i18n.language === 'zh' ? 'zh' : 'en') as 'zh' | 'en'
+    }, [selectedSubject, i18n.language])
+    const readyVoiceHeard = useRef(false)
+    const sayGenerationVoice = (which: 'generation_voice_start' | 'generation_voice_ready') => {
+        speakText(voiceLang, i18n.getFixedT(voiceLang)(which))
+    }
 
     // If subject locks language on the question page, enforce it (and disable switching).
     useEffect(() => {
@@ -324,13 +338,21 @@ function App() {
                 let progressId: string | null = null
                 let watch: ReturnType<typeof watchGenerationJob> | null = null
                 const applyResult = (data: { lessonId?: string, lesson?: unknown, questions?: unknown[] }) => {
+                    const questions = normalizeDiagnosticQuestions(data.questions || [], effectiveLang)
                     setDiagnostic({
                         lessonId: data.lessonId,
                         lesson: data.lesson,
-                        questions: normalizeDiagnosticQuestions(data.questions || [], effectiveLang),
+                        questions,
                     })
                     setDiagnosticError(null)
                     try { sessionStorage.removeItem(storageKey) } catch { /* ignore */ }
+                    if (questions.length) {
+                        if (document.visibilityState === 'hidden') readyVoiceHeard.current = false
+                        else {
+                            sayGenerationVoice('generation_voice_ready')
+                            readyVoiceHeard.current = true
+                        }
+                    }
                 }
                 const takeJob = async (job: GenerationProgressState) => {
                     if (job.result && Array.isArray(job.result.questions) && job.result.questions.length) {
@@ -469,7 +491,26 @@ function App() {
                 }
             })();
         }
-    }, [token, hasSelected, diagnostic, loadingDiagnostic, gradeId, subjectId, diagnosticError, lockedLangForSubject, i18n.language])
+    }, [token, hasSelected, diagnostic, loadingDiagnostic, gradeId, subjectId, diagnosticError, lockedLangForSubject, i18n.language, voiceLang])
+
+    useEffect(() => {
+        const onVisible = () => {
+            if (document.visibilityState === 'hidden') return
+            if (diagnostic?.questions?.length) {
+                if (readyVoiceHeard.current) return
+                sayGenerationVoice('generation_voice_ready')
+                readyVoiceHeard.current = true
+                return
+            }
+            if (loadingDiagnostic) sayGenerationVoice('generation_voice_start')
+        }
+        document.addEventListener('visibilitychange', onVisible)
+        window.addEventListener('pageshow', onVisible)
+        return () => {
+            document.removeEventListener('visibilitychange', onVisible)
+            window.removeEventListener('pageshow', onVisible)
+        }
+    }, [diagnostic, loadingDiagnostic, voiceLang])
 
     // Clear diagnosticError when user changes selection (so it can auto-generate again).
     useEffect(() => {
@@ -632,7 +673,9 @@ function App() {
                                         setNotif({ show: true, message: '', type: 'danger' });
                                         return;
                                     }
-                                    (async () => {
+                                    readyVoiceHeard.current = false
+                                    sayGenerationVoice('generation_voice_start')
+                                    ;(async () => {
                                         try {
                                             await updatePrefs(gradeId, subjectId);
                                         } catch (e) {
@@ -916,6 +959,8 @@ function App() {
                                     type="button"
                                     style={{ marginTop: 16 }}
                                     onClick={() => {
+                                        readyVoiceHeard.current = false
+                                        sayGenerationVoice('generation_voice_start')
                                         try { sessionStorage.removeItem(`maxai-diag-progress:${gradeId}:${subjectId}`) } catch { /* ignore */ }
                                         setGenerationProgress(null)
                                         setDiagnosticError(null)
