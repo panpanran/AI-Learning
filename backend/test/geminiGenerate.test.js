@@ -86,6 +86,32 @@ describe('Gemini question generation fallback', () => {
         expect(result.model).toBe('gemini-3.6-flash');
     });
 
+    it('switches to the next model when fetch never settles and ignores abort', async () => {
+        const seen = [];
+        const fetchImpl = (url) => {
+            if (String(url).includes('gemini-3.8-flash')) return new Promise(() => {});
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                text: async () => JSON.stringify({
+                    candidates: [{ content: { parts: [{ text: '{"questions":[]}' }] } }],
+                }),
+            });
+        };
+
+        const result = await generateJsonWithGemini({
+            apiKey: 'test-key',
+            messages: [{ role: 'user', content: 'make questions' }],
+            onModel: (model) => seen.push(model),
+            fetchImpl,
+            models: GEMINI_MODEL_CHAIN.slice(0, 2),
+            timeoutMs: 30,
+        });
+
+        expect(seen).toEqual(['gemini-3.8-flash', 'gemini-3.6-flash']);
+        expect(result.model).toBe('gemini-3.6-flash');
+    });
+
     it('stops on an invalid key instead of trying a weaker model', async () => {
         let calls = 0;
         const fetchImpl = async () => {

@@ -2163,8 +2163,14 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
             onModel: (modelName) => progress('generating', 42, 'AI is generating questions', modelName),
         });
     } catch (e) {
+        const detail = e && e.message ? e.message : String(e);
+        console.error('[dbFirstSelectAndMaybeGenerateWithGpt] model call failed:', detail);
+        if (questionsOut.length) {
+            logImportant('[dbFirstSelectAndMaybeGenerateWithGpt] keeping bank questions after model failure; count=', questionsOut.length);
+            return { questionsOut, generatedQuestions: [], generatedLesson: null, modelError: detail };
+        }
         const provider = geminiApiKey() ? 'Gemini' : 'OpenAI';
-        return { error: { status: 500, body: { error: `${provider} API 调用失败`, detail: e && e.message ? e.message : e } } };
+        return { error: { status: 500, body: { error: `${provider} API 调用失败`, detail } } };
     }
 
     const text = completion && completion.choices && completion.choices[0] && completion.choices[0].message
@@ -2172,6 +2178,11 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
         : '';
     const gen = safeParseJsonObject(text);
     if (!gen || !Array.isArray(gen.questions)) {
+        console.error('[dbFirstSelectAndMaybeGenerateWithGpt] failed to parse generated JSON');
+        if (questionsOut.length) {
+            logImportant('[dbFirstSelectAndMaybeGenerateWithGpt] keeping bank questions after unreadable model JSON; count=', questionsOut.length);
+            return { questionsOut, generatedQuestions: [], generatedLesson: null, modelError: 'Failed to parse generated JSON' };
+        }
         return { error: { status: 500, body: { error: 'Failed to parse generated JSON' } } };
     }
     progress('validating', 62, 'Validating generated questions');

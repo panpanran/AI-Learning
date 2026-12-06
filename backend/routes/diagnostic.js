@@ -141,6 +141,13 @@ function registerDiagnosticRoutes({ app, deps }) {
             updateGenerationProgress(progress_id, progressUserId, patch);
         };
         const sendJson = res.json.bind(res);
+        const sendError = (status, body) => {
+            if (status >= 500) {
+                const detail = body && (body.error || body.detail) ? String(body.error || body.detail) : 'Question generation failed';
+                setProgress('failed', 100, 'Question generation failed', detail);
+            }
+            return res.status(status).json(body);
+        };
         res.json = (body) => {
             try {
                 if (body && Array.isArray(body.questions) && progress_id && progressUserId != null && typeof updateGenerationProgress === 'function') {
@@ -653,7 +660,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                 const aiClient = getOpenAI();
                 if (!aiClient && !geminiApiKey()) {
                     diagLog('[diagnostic] OpenAI client not configured');
-                    return res.status(503).json({ error: 'OpenAI not configured' });
+                    return sendError(503, { error: 'OpenAI not configured' });
                 }
 
                 const model = process.env.OPENAI_MODEL || 'gpt-4.1-mini';
@@ -679,7 +686,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                 } catch (e) {
                     console.error('[diagnostic] --- LOG H.MODEL ERROR:', e && e.stack ? e.stack : e);
                     const provider = geminiApiKey() ? 'Gemini' : 'OpenAI';
-                    return res.status(500).json({ error: `${provider} API 调用失败`, detail: e && e.message ? e.message : e });
+                    return sendError(500, { error: `${provider} API 调用失败`, detail: e && e.message ? e.message : e });
                 }
 
                 const text = completion.choices[0].message.content;
@@ -688,7 +695,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                 const gen = safeParseJsonObject(text);
                 if (!gen) {
                     diagLog('[diagnostic] failed to parse generated JSON');
-                    return res.status(500).json({ error: 'Failed to parse generated JSON' });
+                    return sendError(500, { error: 'Failed to parse generated JSON' });
                 }
                 setProgress('validating', 72, 'Validating generated questions');
 
@@ -774,7 +781,7 @@ function registerDiagnosticRoutes({ app, deps }) {
             });
 
             if (genRes && genRes.error) {
-                return res.status(genRes.error.status).json(genRes.error.body);
+                return sendError(genRes.error.status, genRes.error.body);
             }
 
             let questionsOut = (genRes && genRes.questionsOut) ? genRes.questionsOut : [];
@@ -870,6 +877,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                 })();
 
                 const maybeRegenerate = async (needCount, relaxStep, gridNeed) => {
+                    if (genRes && genRes.modelError) return;
                     try {
                         const relaxed = clamp01(Math.max(Number(baseQuestionDedupeCfg.threshold) || 0.9, 0.9) + (Number(relaxStep) || 0) * 0.04);
                         const regenRes = await dbFirstSelectAndMaybeGenerateWithGpt({
@@ -1107,12 +1115,18 @@ function registerDiagnosticRoutes({ app, deps }) {
                 questionsOut = dropMentalStrategyQuestions(questionsOut);
                 questionsOut = orderByTypePlan(questionsOut.slice(0, numQuestions), questionTypesPlan);
 
-                if (questionsOut.length < numQuestions) {
-                    return res.status(500).json({
+                if (!questionsOut.length) {
+                    return sendError(500, {
                         error: 'Failed to generate enough unique questions',
                         requested: numQuestions,
-                        returned: questionsOut.length,
+                        returned: 0,
                         hint: 'Try increasing dedupe thresholds or increase DIAGNOSTIC_FILL_ATTEMPTS.',
+                    });
+                }
+                if (questionsOut.length < numQuestions) {
+                    diagLog('[diagnostic] returning the questions already selected', {
+                        returned: questionsOut.length,
+                        requested: numQuestions,
                     });
                 }
 
@@ -1129,7 +1143,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                     const isValid = validateDiagnostic(draft);
                     if (!isValid) {
                         console.error('Generated diagnostic failed schema validation:', validateDiagnostic.errors);
-                        return res.status(500).json({ error: 'Generated diagnostic did not match required schema', details: validateDiagnostic.errors });
+                        return sendError(500, { error: 'Generated diagnostic did not match required schema', details: validateDiagnostic.errors });
                     }
                 }
 

@@ -435,7 +435,9 @@ function App() {
                             localStorage.clear();
                             return
                         }
-                        if (!err?.response && progressId) {
+                        const status = err?.response?.status
+                        const gatewayClosed = !err?.response || status === 502 || status === 504
+                        if (gatewayClosed && progressId) {
                             try {
                                 const job = await fetchGenerationProgress(token, progressId)
                                 if (await takeJob(job)) return
@@ -444,8 +446,14 @@ function App() {
                                 }
                             } catch { /* the server never started this job */ }
                         }
+                        if (status && status >= 500 && progressId) {
+                            try {
+                                const job = await fetchGenerationProgress(token, progressId)
+                                if (await takeJob(job)) return
+                            } catch { /* show the failure below */ }
+                        }
                         watch.stop()
-                        if (err?.response?.status >= 500) setDiagnosticError('generation_failed')
+                        if ((status && status >= 500) || gatewayClosed) setDiagnosticError('generation_failed')
                         setGenerationProgress({ stage: 'failed', percent: 100 })
                     }
                 } catch (e: any) {
@@ -900,6 +908,20 @@ function App() {
                                     }}>{t('submit_all')}</button>
                                 </div>
                             </>
+                        ) : diagnosticError ? (
+                            <div style={{ textAlign: 'center' }}>
+                                <div className="placeholder">{t('generation_failed')}</div>
+                                <button
+                                    className="btn primary"
+                                    type="button"
+                                    style={{ marginTop: 16 }}
+                                    onClick={() => {
+                                        try { sessionStorage.removeItem(`maxai-diag-progress:${gradeId}:${subjectId}`) } catch { /* ignore */ }
+                                        setGenerationProgress(null)
+                                        setDiagnosticError(null)
+                                    }}
+                                >{i18n.language === 'zh' ? '再试一次' : 'Try again'}</button>
+                            </div>
                         ) : (
                             <div className="placeholder">{t('welcome_note')}</div>
                         )}

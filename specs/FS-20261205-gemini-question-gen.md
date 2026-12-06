@@ -76,7 +76,9 @@ Add a Gemini JSON client with the model chain. Call it from the shared question-
 
 ### Error / result shape
 
-- Quota, missing model, temporary outage, and a model that does not answer within 45 seconds try the next model.
+- Quota, missing model, temporary outage, and a model that does not answer within 60 seconds try the next model. The 60 second limit is a race, so a fetch that ignores abort still moves on.
+- If the model chain fails and the question bank already selected some questions, those questions are returned. An empty result marks the progress job failed.
+- A proxy 502/504 or a dropped page request keeps the page waiting on that same progress job. A real failure shows “Question generation failed” / “题目生成失败”, with a retry.
 - Auth and other client errors fail the request.
 - Failure body: `Gemini API 调用失败` when the key is set, otherwise the existing OpenAI error text.
 
@@ -94,6 +96,7 @@ Add a Gemini JSON client with the model chain. Call it from the shared question-
 | AC-3 | `stops on an invalid key instead of trying a weaker model` | pass |
 | AC-4 | `keeps the OpenAI completion when no Gemini key is set` and `backend/test/diagnostic.test.js` | pass |
 | AC-5 | `publishes the active model on the generation progress job`; UI strings in `i18n.ts` | pass |
+| timeout | `switches to the next model when fetch never settles and ignores abort` | pass |
 
 ## 8. Test plan
 
@@ -113,13 +116,13 @@ Add a Gemini JSON client with the model chain. Call it from the shared question-
 ## 10. As-built (fill after code)
 
 **What shipped:** Express question generation uses the Gemini chain when `GEMINI_API_KEY` is set. The progress job keeps `model`, and the progress page shows it.
-**How to run / verify:** `cd backend; npm test` — 73 passed, including `backend/test/geminiGenerate.test.js` and `backend/test/diagnostic.test.js`.
-**Known limits / deltas vs plan:** Live generation still needs the key on Render, plus a backend and frontend deploy. The progress page was not exercised in a browser against a real Gemini call. Python agents and the legacy diagnostic route still call OpenAI.
+**How to run / verify:** `cd backend; npm test` — 77 passed, including the abort-ignored timeout test. `cd frontend; npm run build` succeeded.
+**Known limits / deltas vs plan:** This fix is local until the next push. On 2026-12-05 21:04 ET, production logged `[gemini] request gemini-3.8-flash` and never logged a timeout; the page then showed the empty lesson prompt because the gateway closed the request. Python agents and the legacy diagnostic route still call OpenAI.
 
 ## 11. Evidence notes (fill after code / PR)
 
-- Commands run: `cd backend; npm test` on 2026-12-05
-- Output / CI link: vitest 9 files, 73 tests passed, exit 0
+- Commands run: `cd backend; npm test` and `cd frontend; npm run build` on 2026-12-05
+- Output / CI link: vitest 11 files, 77 tests passed, exit 0; frontend vite build exit 0
 - Review notes: no PR yet  
 
 ## 12. Follow-ups (each needs its own FS later)

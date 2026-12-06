@@ -17,12 +17,14 @@ function geminiModelTimeoutMs(override) {
     const chosen = override == null ? process.env.GEMINI_MODEL_TIMEOUT_MS : override;
     const parsed = Number(chosen);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
-    return 45000;
+    return 60000;
 }
 
 function isAbortError(err) {
     const name = err && err.name ? String(err.name) : '';
-    return name === 'AbortError' || name === 'TimeoutError';
+    if (name === 'AbortError' || name === 'TimeoutError') return true;
+    const message = err && err.message ? String(err.message).toLowerCase() : '';
+    return message.includes('aborted') || message.includes('timed out');
 }
 
 function isFailoverResponse(status, bodyText) {
@@ -93,12 +95,20 @@ async function generateJsonWithGemini({
     for (const model of chain) {
         if (typeof onModel === 'function') await onModel(model);
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), waitMs);
-        if (typeof timer.unref === 'function') timer.unref();
+        let timer = null;
+        const deadline = new Promise((_, reject) => {
+            timer = setTimeout(() => {
+                try { controller.abort(); } catch { /* the race below still moves on */ }
+                const err = new Error(`Gemini ${model} timed out after ${waitMs}ms`);
+                err.name = 'TimeoutError';
+                reject(err);
+            }, waitMs);
+            if (timer && typeof timer.unref === 'function') timer.unref();
+        });
         let response;
         try {
             console.log('[gemini] request', model);
-            response = await fetchFn(
+            const pending = Promise.resolve(fetchFn(
                 `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
                 {
                     method: 'POST',
@@ -109,7 +119,18 @@ async function generateJsonWithGemini({
                     body: JSON.stringify(toGeminiRequest(messages, temperature, maxOutputTokens)),
                     signal: controller.signal,
                 }
-            );
+            )).catch((err) => {
+                if (isAbortError(err)) return null;
+                throw err;
+            });
+            pending.catch(() => {});
+            // Promise.race still ends when the model stays silent and fetch ignores abort.
+            response = await Promise.race([pending, deadline]);
+            if (!response) {
+                lastError = new Error(`Gemini ${model} timed out after ${waitMs}ms`);
+                console.log('[gemini] timeout', model);
+                continue;
+            }
         } catch (err) {
             if (isAbortError(err)) {
                 lastError = new Error(`Gemini ${model} timed out after ${waitMs}ms`);
