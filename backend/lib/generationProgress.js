@@ -43,8 +43,21 @@ function updateGenerationProgress(id, userId, patch) {
     if (patch && patch.message) job.message = String(patch.message);
     if (patch && patch.model) job.model = String(patch.model);
     if (patch && patch.error) job.error = String(patch.error);
+    if (patch && Object.prototype.hasOwnProperty.call(patch, 'result')) job.result = patch.result;
     job.updatedAt = Date.now();
     return publicJob(job);
+}
+
+function claimGenerationRun(id, userId) {
+    if (!id) return null;
+    const job = jobs.get(String(id));
+    if (!job || job.userId !== Number(userId)) return null;
+    if (job.running || job.result || job.stage === 'failed' || job.stage === 'completed') {
+        return { alreadyRunning: true, job: publicJob(job) };
+    }
+    job.running = true;
+    job.updatedAt = Date.now();
+    return { alreadyRunning: false, job: publicJob(job) };
 }
 
 function getGenerationProgress(id, userId) {
@@ -63,6 +76,7 @@ function publicJob(job) {
         message: job.message,
         model: job.model || null,
         error: job.error || null,
+        result: job.result || null,
         createdAt: job.createdAt,
         updatedAt: job.updatedAt,
     };
@@ -72,4 +86,5 @@ module.exports = {
     createGenerationProgress,
     updateGenerationProgress,
     getGenerationProgress,
+    claimGenerationRun,
 };

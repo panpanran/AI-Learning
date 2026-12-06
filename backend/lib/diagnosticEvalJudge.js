@@ -1,6 +1,8 @@
 'use strict';
 
+const crypto = require('crypto');
 const OpenAI = require('openai');
+const { geminiApiKey, generateJsonWithGemini } = require('./geminiGenerate');
 
 const DEFAULT_METRICS = [
     'kp_alignment',
@@ -12,7 +14,7 @@ let openaiClient = null;
 
 function isDiagnosticJudgeEnabled() {
     if (String(process.env.DIAG_EVAL_LLM ?? '1').trim() === '0') return false;
-    return Boolean(String(process.env.OPENAI_API_KEY || '').trim());
+    return Boolean(geminiApiKey() || String(process.env.OPENAI_API_KEY || '').trim());
 }
 
 function parseEnabledMetrics(override) {
@@ -131,46 +133,51 @@ function normalizeJudgePayload(parsed, metrics) {
 }
 
 async function judgeOneSample(sample, metrics, model) {
-    const client = getJudgeClient();
-    if (!client) return { scores: null, judge_reasons: null, error: 'OpenAI not configured' };
-
     const judgeMetricIds = new Set(['kp_alignment', 'explanation_support', 'distractor_quality']);
     const activeMetrics = metrics.filter((m) => judgeMetricIds.has(m));
     if (!activeMetrics.length) return { scores: {}, judge_reasons: {} };
 
-    const params = {
-        model,
-        temperature: 0,
-        messages: [
-            {
-                role: 'system',
-                content: 'You evaluate educational MCQ quality. Respond with valid JSON only.',
-            },
-            {
-                role: 'user',
-                content: buildJudgePrompt(sample, activeMetrics),
-            },
-        ],
-    };
+    const messages = [
+        {
+            role: 'system',
+            content: 'You evaluate educational MCQ quality. Respond with valid JSON only.',
+        },
+        {
+            role: 'user',
+            content: buildJudgePrompt(sample, activeMetrics),
+        },
+    ];
 
-    let completion;
-    try {
-        completion = await client.chat.completions.create({
-            ...params,
-            response_format: { type: 'json_object' },
+    let content = '';
+    if (geminiApiKey()) {
+        const generated = await generateJsonWithGemini({
+            messages,
+            temperature: 0,
+            maxOutputTokens: 800,
         });
-    } catch (err) {
-        const msg = (err && err.message) ? String(err.message) : String(err);
-        if (msg.toLowerCase().includes('response_format')) {
-            completion = await client.chat.completions.create(params);
-        } else {
-            throw err;
+        content = generated.text;
+    } else {
+        const client = getJudgeClient();
+        if (!client) return { scores: null, judge_reasons: null, error: 'OpenAI not configured' };
+        const params = { model, temperature: 0, messages };
+        let completion;
+        try {
+            completion = await client.chat.completions.create({
+                ...params,
+                response_format: { type: 'json_object' },
+            });
+        } catch (err) {
+            const msg = (err && err.message) ? String(err.message) : String(err);
+            if (msg.toLowerCase().includes('response_format')) {
+                completion = await client.chat.completions.create(params);
+            } else {
+                throw err;
+            }
         }
+        content = completion.choices && completion.choices[0] && completion.choices[0].message
+            ? completion.choices[0].message.content
+            : '';
     }
-
-    const content = completion.choices && completion.choices[0] && completion.choices[0].message
-        ? completion.choices[0].message.content
-        : '';
     const parsed = parseJsonObject(content);
     if (!parsed) {
         return { scores: null, judge_reasons: null, error: 'Failed to parse judge JSON' };
@@ -204,11 +211,28 @@ function computeJudgeBatch(rows) {
  * Run Layer B LLM judges for each diagnostic sample.
  * @param {object[]} samples from buildDiagnosticEvalSamples
  */
+const judgeInflight = new Map();
+
 async function runDiagnosticJudge(samples, options = {}) {
     if (!isDiagnosticJudgeEnabled()) return { rows: [], batch: {} };
     if (!Array.isArray(samples) || !samples.length) return { rows: [], batch: {} };
 
     const metrics = parseEnabledMetrics(options.metrics);
+    const cacheKey = crypto.createHash('sha1')
+        .update(JSON.stringify({ metrics, questions: samples.map((sample) => sample && sample.question) }))
+        .digest('hex');
+    const existing = judgeInflight.get(cacheKey);
+    if (existing) return existing;
+
+    const pending = runDiagnosticJudgeNow(samples, metrics).finally(() => {
+        const timer = setTimeout(() => judgeInflight.delete(cacheKey), 10 * 60 * 1000);
+        if (typeof timer.unref === 'function') timer.unref();
+    });
+    judgeInflight.set(cacheKey, pending);
+    return pending;
+}
+
+async function runDiagnosticJudgeNow(samples, metrics) {
     const model = getJudgeModel();
     const rows = [];
 

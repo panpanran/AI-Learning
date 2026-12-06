@@ -7,6 +7,7 @@ const { spawn } = require('child_process');
 const { buildDiagnosticEvalSamples } = require('./ragasSamples');
 const { isDiagnosticRulesEnabled, runDiagnosticRules } = require('./diagnosticEvalRules');
 const { isDiagnosticJudgeEnabled, runDiagnosticJudge } = require('./diagnosticEvalJudge');
+const { geminiApiKey } = require('./geminiGenerate');
 const { isFeedbackStoreEnabled, persistDiagnosticFeedback } = require('./feedbackStore');
 const { isAgentsServiceEnabled, runAgentsQualityAudit } = require('./agentClient');
 
@@ -243,7 +244,7 @@ async function runRagasAudit({ questions, kpList, lang, meta }) {
 
     const [judgeOutcome, pythonOutcome] = await Promise.all([
         isDiagnosticJudgeEnabled() ? runDiagnosticJudge(samples) : Promise.resolve({ rows: [], batch: {} }),
-        runPythonRagas(samples, batchId),
+        geminiApiKey() ? Promise.resolve({ result: null, error: null }) : runPythonRagas(samples, batchId),
     ]);
 
     if (pythonOutcome.error) {

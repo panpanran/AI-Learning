@@ -16,6 +16,7 @@ const {
 const { ensureQuestionFigure } = require('../lib/questionFigure');
 const { isAgentsDiagnosticRunEnabled, runAgentsDiagnosticRun } = require('../lib/agentClient');
 const { completeQuestionGeneration, geminiApiKey } = require('../lib/geminiGenerate');
+const { claimGenerationRun } = require('../lib/generationProgress');
 const { runBankFirstThenAgents } = require('../lib/diagnosticBankFirst');
 const { dropMentalStrategyQuestions } = require('../lib/stemPolicy');
 const {
@@ -139,6 +140,20 @@ function registerDiagnosticRoutes({ app, deps }) {
             if (model) patch.model = model;
             updateGenerationProgress(progress_id, progressUserId, patch);
         };
+        const sendJson = res.json.bind(res);
+        res.json = (body) => {
+            try {
+                if (body && Array.isArray(body.questions) && progress_id && progressUserId != null && typeof updateGenerationProgress === 'function') {
+                    updateGenerationProgress(progress_id, progressUserId, {
+                        stage: 'completed',
+                        percent: 100,
+                        message: 'Questions are ready',
+                        result: body,
+                    });
+                }
+            } catch { }
+            return sendJson(body);
+        };
         diagLog('[diagnostic] payload:', { ...req.body, token: token ? '<redacted>' : null });
         if (!token) {
             diagLog('[diagnostic] missing token');
@@ -153,6 +168,16 @@ function registerDiagnosticRoutes({ app, deps }) {
             try {
                 data = jwt.verify(token, JWT_SECRET);
                 progressUserId = data.id;
+                if (progress_id) {
+                    const claim = claimGenerationRun(progress_id, progressUserId);
+                    if (claim && claim.alreadyRunning) {
+                        if (claim.job && claim.job.result) return res.json(claim.job.result);
+                        if (claim.job && claim.job.stage === 'failed') {
+                            return res.status(500).json({ error: claim.job.error || 'Question generation failed' });
+                        }
+                        return res.status(202).json({ pending: true, progress_id });
+                    }
+                }
                 setProgress('planning', 10, 'Loading your learning profile');
                 diagLog('[diagnostic] token valid, user:', data);
             } catch (e) {

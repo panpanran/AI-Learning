@@ -125,4 +125,5 @@ Add a Gemini JSON client with the model chain. Call it from the shared question-
 ## 12. Follow-ups (each needs its own FS later)
 
 - Python agents diagnostic generation still calls OpenAI.
+- Quality scoring moved to Gemini in `FS-20261205-background-gen-gemini-judge`.
 - Production needs `GEMINI_API_KEY` on the Render backend before this path is used.

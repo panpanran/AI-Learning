@@ -71,7 +71,20 @@ Request body:
 
 Response: `batch_id`, `batch` aggregates, per-question `rows` (rules + judge scores + critique), and optionally refined `questions`.
 
-## Architecture
+## Layout
+
+Agents are one module per role under `app/agents/` (planner, generator, critic, refiner, lint_collector). Orchestrators in `app/orchestrators/` run those roles. Shared procedures are skills under `app/skills/`. Remembered “do not generate this” traits live in `app/memory/` and are grouped by category; the lint skill reads that memory, and feedback can add rows in `generation_lints`. Tests in `agents/tests/` only check those rules.
+
+Ragas is a measurement tool at the repo root, `ragas/`. It is not an agent and not a test. Evaluators call it.
+
+```
+app/agents/        one module per agent
+app/skills/lint/   lint skill (SKILL.md + category catalog)
+app/memory/        remembered question traits by category
+app/evaluators/    scoring that can call outside tools
+app/orchestrators/ one run across agents
+tests/             assertions only
+```
 
 ```
 evaluate (rules + judge)

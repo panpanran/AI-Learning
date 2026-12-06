@@ -12,7 +12,7 @@ import QuestionFigure from './QuestionFigure'
 import { parseQuestionChart, displayQuestionStem } from './parseQuestionChart'
 import { parseQuestionFigure } from './parseQuestionFigure'
 import GenerationProgressBar from './GenerationProgressBar'
-import { beginGenerationProgress, type GenerationProgressState } from './generationProgress'
+import { beginGenerationProgress, fetchGenerationProgress, watchGenerationJob, type GenerationProgressState } from './generationProgress'
 import './index.css'
 
 function feDiagLog(...args: any[]) {
@@ -319,14 +319,52 @@ function App() {
 
             setLoadingDiagnostic(true);
             setGenerationProgress({ stage: 'queued', percent: 2 });
-            (async () => {
-                let progressHandle: Awaited<ReturnType<typeof beginGenerationProgress>> | null = null
+            const storageKey = `maxai-diag-progress:${parsedGradeId}:${parsedSubjectId}`
+            ;(async () => {
+                let progressId: string | null = null
+                let watch: ReturnType<typeof watchGenerationJob> | null = null
+                const applyResult = (data: { lessonId?: string, lesson?: unknown, questions?: unknown[] }) => {
+                    setDiagnostic({
+                        lessonId: data.lessonId,
+                        lesson: data.lesson,
+                        questions: normalizeDiagnosticQuestions(data.questions || [], effectiveLang),
+                    })
+                    setDiagnosticError(null)
+                    try { sessionStorage.removeItem(storageKey) } catch { /* ignore */ }
+                }
+                const takeJob = async (job: GenerationProgressState) => {
+                    if (job.result && Array.isArray(job.result.questions) && job.result.questions.length) {
+                        applyResult(job.result)
+                        return true
+                    }
+                    if (job.stage === 'failed') {
+                        setDiagnosticError('generation_failed')
+                        try { sessionStorage.removeItem(storageKey) } catch { /* ignore */ }
+                        return true
+                    }
+                    return false
+                }
                 try {
-                    // 这里可根据 history 推荐错题/知识点，否则生成诊断题
-                    try {
-                        progressHandle = await beginGenerationProgress(token, 'diagnostic', setGenerationProgress)
-                    } catch {
-                        // Progress reporting is optional; generation still works with older backends.
+                    try { progressId = sessionStorage.getItem(storageKey) } catch { progressId = null }
+                    if (progressId) {
+                        try {
+                            const existing = await fetchGenerationProgress(token, progressId)
+                            setGenerationProgress(existing)
+                            if (await takeJob(existing)) return
+                            if (existing.stage && existing.stage !== 'queued') {
+                                watch = watchGenerationJob(token, progressId, setGenerationProgress)
+                                if (await takeJob(await watch.done)) return
+                            }
+                        } catch {
+                            try { sessionStorage.removeItem(storageKey) } catch { /* ignore */ }
+                            progressId = null
+                        }
+                    }
+                    if (!progressId) {
+                        const created = await beginGenerationProgress(token, 'diagnostic', setGenerationProgress)
+                        created.stop()
+                        progressId = created.id
+                        try { sessionStorage.setItem(storageKey, progressId) } catch { /* ignore */ }
                     }
                     const payload = {
                         token,
@@ -334,7 +372,7 @@ function App() {
                         grade_id: parsedGradeId,
                         subject_id: parsedSubjectId,
                         lang: lockedLangForSubject || i18n.language,
-                        progress_id: progressHandle?.id,
+                        progress_id: progressId,
                     }
                     feDiagLog('[fe][diagnostic] request /api/generate/diagnostic', {
                         hasSelected,
@@ -344,50 +382,83 @@ function App() {
                         grade_id: payload.grade_id,
                         subject_id: payload.subject_id,
                         lang: payload.lang,
+                        progress_id: progressId,
                         last_selection: (() => {
                             try { return localStorage.getItem('last_selection') } catch { return null }
                         })(),
-                        // do NOT log token
                         token: payload.token ? '<redacted>' : null,
                     })
-                    const resp = await API.post('/api/generate/diagnostic', payload)
-                    setDiagnostic({
-                        lessonId: resp.data.lessonId,
-                        lesson: resp.data.lesson,
-                        questions: normalizeDiagnosticQuestions(resp.data.questions || [], effectiveLang),
-                    })
-                    setDiagnosticError(null)
+                    watch = watchGenerationJob(token, progressId, setGenerationProgress)
+                    const post = API.post('/api/generate/diagnostic', payload)
+                        .then((resp) => ({ kind: 'http' as const, resp }))
+                        .catch((err) => ({ kind: 'http-error' as const, err }))
+                    const first = await Promise.race([
+                        post,
+                        watch.done.then((job) => ({ kind: 'job' as const, job })),
+                    ])
+                    if (first.kind === 'job') {
+                        if (await takeJob(first.job)) return
+                    } else if (first.kind === 'http') {
+                        watch.stop()
+                        if (first.resp.status === 202 || first.resp.data?.pending) {
+                            watch = watchGenerationJob(token, progressId, setGenerationProgress)
+                            if (await takeJob(await watch.done)) return
+                        } else {
+                            applyResult(first.resp.data)
+                            return
+                        }
+                    } else {
+                        const err = first.err
+                        feDiagLog('[fe][diagnostic] error /api/generate/diagnostic', {
+                            status: err?.response?.status,
+                            data: err?.response?.data,
+                            message: err?.message,
+                        })
+                        if (err?.response?.status === 400) {
+                            watch.stop()
+                            const last = readLastSelection();
+                            if (last.valid && (last.gradeId !== gradeId || last.subjectId !== subjectId)) {
+                                setGradeId(last.gradeId)
+                                setSubjectId(last.subjectId)
+                                setHasSelected(true)
+                            }
+                            setDiagnosticError('bad_request')
+                            return
+                        }
+                        if (err?.response?.status === 401) {
+                            watch.stop()
+                            setNotif({
+                                show: true,
+                                message: i18n.language === 'zh' ? '登录已失效，请重新登录' : 'Session expired, please log in again.',
+                                type: 'danger'
+                            });
+                            localStorage.clear();
+                            return
+                        }
+                        if (!err?.response && progressId) {
+                            try {
+                                const job = await fetchGenerationProgress(token, progressId)
+                                if (await takeJob(job)) return
+                                if (job.stage && job.stage !== 'queued' && job.stage !== 'failed') {
+                                    if (await takeJob(await watch.done)) return
+                                }
+                            } catch { /* the server never started this job */ }
+                        }
+                        watch.stop()
+                        if (err?.response?.status >= 500) setDiagnosticError('generation_failed')
+                        setGenerationProgress({ stage: 'failed', percent: 100 })
+                    }
                 } catch (e: any) {
                     feDiagLog('[fe][diagnostic] error /api/generate/diagnostic', {
                         status: e?.response?.status,
                         data: e?.response?.data,
                         message: e?.message,
                     })
-                    if (e?.response?.status === 400) {
-                        const last = readLastSelection();
-                        if (last.valid && (last.gradeId !== gradeId || last.subjectId !== subjectId)) {
-                            // restore and let the effect re-run once with valid params
-                            setGradeId(last.gradeId)
-                            setSubjectId(last.subjectId)
-                            setHasSelected(true)
-                        }
-                        // stop auto-retry loop; user can continue normal flow once restored
-                        setDiagnosticError('bad_request')
-                    }
-                    if (e && e.response && e.response.status === 401) {
-                        setNotif({
-                            show: true,
-                            message: i18n.language === 'zh' ? '登录已失效，请重新登录' : 'Session expired, please log in again.',
-                            type: 'danger'
-                        });
-                        localStorage.clear();
-                        // 不自动跳转，用户可手动点击退出或登录
-                    }
-                    setGenerationProgress({ stage: 'failed', percent: 100 })
+                    if (e?.response?.status !== 400) setGenerationProgress({ stage: 'failed', percent: 100 })
                 } finally {
-                    progressHandle?.stop()
+                    watch?.stop()
+                    setLoadingDiagnostic(false)
                 }
-                setLoadingDiagnostic(false)
             })();
         }
     }, [token, hasSelected, diagnostic, loadingDiagnostic, gradeId, subjectId, diagnosticError, lockedLangForSubject, i18n.language])

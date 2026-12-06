@@ -10,33 +10,10 @@ import os
 import re
 from typing import Any
 
-SEED_LINTS: list[dict[str, str]] = [
-    {
-        "rule": "vertical_arith only for addition or subtraction of two integers from 100 to 999; op is + for addition and - for subtraction.",
-        "scope": "math",
-        "source": "seed",
-    },
-    {
-        "rule": "Never attach a vertical arithmetic figure to division, multiplication, fractions, or items that are not two 3-digit integers.",
-        "scope": "math",
-        "source": "seed",
-    },
-    {
-        "rule": "Perimeter and area items use an area figure (rectangle, square, or triangle), not a vertical arithmetic figure.",
-        "scope": "math",
-        "source": "seed",
-    },
-    {
-        "rule": "G3 and G4 math diagnostics include one 3-digit column add/sub item and one perimeter/area item when those knowledge points exist.",
-        "scope": "math:G3-G4",
-        "source": "seed",
-    },
-    {
-        "rule": "Never ask what mental strategy, estimate, or rounding method to use. Ask for the exact numeric result, including on algorithm and 口算 knowledge points.",
-        "scope": "math",
-        "source": "seed",
-    },
-]
+from app.skills.lint import skill_lints
+
+# Remembered traits live in app.memory and are exposed by the lint skill.
+SEED_LINTS: list[dict[str, str]] = skill_lints()
 
 _SKIP_COMMENT = re.compile(r"^\s*$")
 
@@ -92,7 +69,7 @@ def merge_lints(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def seed_lints() -> list[dict[str, Any]]:
-    return [dict(row) for row in SEED_LINTS]
+    return skill_lints()
 
 
 def ensure_lint_table(cur: Any) -> None:

@@ -31,6 +31,16 @@ def test_active_lints_include_seeds_without_database():
     assert len(seed_lints()) >= 4
 
 
+def test_memory_traits_are_grouped_by_category():
+    from app.skills.lint import skill_lints_by_category
+
+    grouped = skill_lints_by_category()
+    assert "math.stem" in grouped
+    assert "math.figure" in grouped
+    assert "math.coverage" in grouped
+    assert any("mental strategy" in row["rule"] for row in grouped["math.stem"])
+
+
 def test_merge_dedupes_case():
     merged = merge_lints(
         [{"rule": "Never draw a plus column on division"}],
