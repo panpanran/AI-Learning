@@ -18,6 +18,16 @@ const EVALUATE_SCRIPT = fsPath.join(RAGAS_DIR, 'evaluate_ragas.py');
 
 let auditChain = Promise.resolve();
 
+function auditLogMeta(meta) {
+    const source = meta && typeof meta === 'object' ? meta : {};
+    const recorded = {};
+    for (const key of Object.keys(source)) {
+        if (key === 'pool') continue;
+        recorded[key] = source[key];
+    }
+    return recorded;
+}
+
 function isRagasAuditEnabled() {
     if (String(process.env.RAGAS_AUDIT || '1').trim() === '0') return false;
     return Boolean(String(process.env.OPENAI_API_KEY || '').trim());
@@ -160,7 +170,7 @@ async function runAgentsAuditPath({ questions, kpList, lang, meta }) {
         at: agentsResult.at || new Date().toISOString(),
         question_count: refinedQuestions.length,
         lang: lang || 'en',
-        meta: auditMeta,
+        meta: auditLogMeta(auditMeta),
         batch,
         rows,
         aggregate: pythonResult && pythonResult.aggregate ? pythonResult.aggregate : null,
@@ -292,7 +302,7 @@ async function runRagasAudit({ questions, kpList, lang, meta }) {
         at: new Date().toISOString(),
         question_count: questions.length,
         lang: lang || 'en',
-        meta: auditMeta,
+        meta: auditLogMeta(auditMeta),
         batch,
         rows,
         aggregate: pythonResult && pythonResult.aggregate ? pythonResult.aggregate : null,
@@ -340,6 +350,7 @@ module.exports = {
     isDiagnosticJudgeEnabled,
     isDiagnosticAuditEnabled,
     buildDiagnosticEvalSamples,
+    auditLogMeta,
     queueRagasAudit,
     runRagasAudit,
     runDiagnosticRules,

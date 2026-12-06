@@ -9,8 +9,6 @@ const { isDiagnosticJudgeEnabled, runDiagnosticJudge } = require('./diagnosticEv
  * OUTPUT is a flat JSON of numeric scores only.
  */
 
-const LANGWATCH_EVAL_ENDPOINT = 'https://app.langwatch.ai/api/evaluations';
-
 let initialized = false;
 let initPromise = null;
 let tracer = null;
@@ -83,44 +81,15 @@ function collectQuestionScores(judgeRow, responseRelevancyScore) {
 }
 
 /**
- * Call LangWatch evaluator API without creating a separate evaluation span.
+ * The stored LangWatch project key can send traces only.
+ * Calling the evaluation API returns 403 legacy_project_key_ingestion_only.
  */
-async function fetchResponseRelevancyScore(sample) {
-    const apiKey = process.env.LANGWATCH_API_KEY;
-    const judgeModel = process.env.LANGWATCH_EVAL_MODEL || 'openai/gpt-4o-mini';
-    const slug = 'ragas/response_relevancy';
-
-    const response = await fetch(`${LANGWATCH_EVAL_ENDPOINT}/${slug}/evaluate`, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            'X-Auth-Token': apiKey,
-        },
-        body: JSON.stringify({
-            data: {
-                input: sample.question,
-                output: sample.answer,
-            },
-            settings: { model: judgeModel },
-        }),
-    });
-
-    if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`Evaluation API returned ${response.status}: ${errorText}`);
-    }
-
-    const result = await response.json();
-    return result && result.score != null ? Number(result.score) : null;
+async function requestLangWatchResponseRelevancy() {
+    return null;
 }
 
 async function reportQuestionEvaluation(sample, judgeRow, ruleRow, questionIndex) {
-    let responseRelevancy = null;
-    try {
-        responseRelevancy = await fetchResponseRelevancyScore(sample);
-    } catch (err) {
-        console.error('[langwatch] response_relevancy failed:', err && err.message ? err.message : err);
-    }
+    const responseRelevancy = await requestLangWatchResponseRelevancy(sample);
 
     const scores = collectQuestionScores(judgeRow, responseRelevancy);
 
@@ -204,4 +173,5 @@ module.exports = {
     queueDiagnosticLangWatchEvaluations,
     collectQuestionScores,
     buildQuestionInput,
+    requestLangWatchResponseRelevancy,
 };

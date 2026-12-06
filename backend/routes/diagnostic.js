@@ -86,7 +86,7 @@ function reportDiagnosticQuality(questions, kpList, lang, meta, dbPool) {
     // Layer A rules + answer_relevancy (Python) — async, uses OPENAI_API_KEY for LLM metric
     queueRagasAudit({ questions, kpList, lang, meta: auditMeta });
 
-    // Optional LangWatch dashboard (response_relevancy + rule summary)
+    // Optional LangWatch traces for the local judge scores. The stored key cannot call their evaluation API.
     queueDiagnosticLangWatchEvaluations({
         questions,
         kpList,
