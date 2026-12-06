@@ -1,5 +1,8 @@
 'use strict';
 
+/** Gemini 3 Flash output ceiling. Question generation uses this instead of a 5000 cap. */
+const QUESTION_MAX_OUTPUT_TOKENS = 65536;
+
 /** Free-tier quality order: best Flash first, then smaller Flash-Lite models. */
 const GEMINI_MODEL_CHAIN = [
     'gemini-3.8-flash',
@@ -184,7 +187,7 @@ function toGeminiRequest(messages, temperature, maxOutputTokens, model) {
         contents: contents.length ? contents : [{ role: 'user', parts: [{ text: system || 'Generate questions.' }] }],
         generationConfig: {
             temperature: Number.isFinite(Number(temperature)) ? Number(temperature) : 0.55,
-            maxOutputTokens: Math.max(1, Number(maxOutputTokens) || 5000),
+            maxOutputTokens: Math.max(1, Number(maxOutputTokens) || QUESTION_MAX_OUTPUT_TOKENS),
             responseMimeType: 'application/json',
         },
     };
@@ -235,7 +238,7 @@ async function generateJsonWithGemini({
             console.log(
                 '[gemini] request',
                 model,
-                'maxOutputTokens=' + Math.max(1, Number(maxOutputTokens) || 5000),
+                'maxOutputTokens=' + Math.max(1, Number(maxOutputTokens) || QUESTION_MAX_OUTPUT_TOKENS),
                 'thinking=' + (thinkingLevel || 'default')
             );
             const pending = Promise.resolve(fetchFn(
@@ -324,7 +327,7 @@ async function completeQuestionGeneration({
         const result = await generateJsonWithGemini({
             messages: params && params.messages,
             temperature: params && params.temperature,
-            maxOutputTokens: params && params.max_tokens,
+            maxOutputTokens: QUESTION_MAX_OUTPUT_TOKENS,
             onModel,
             fetchImpl,
         });
@@ -347,6 +350,7 @@ async function completeQuestionGeneration({
 }
 
 module.exports = {
+    QUESTION_MAX_OUTPUT_TOKENS,
     GEMINI_MODEL_CHAIN,
     geminiApiKey,
     isFailoverResponse,

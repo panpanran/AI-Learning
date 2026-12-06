@@ -1,4 +1,5 @@
 const {
+    QUESTION_MAX_OUTPUT_TOKENS,
     GEMINI_MODEL_CHAIN,
     generateJsonWithGemini,
     completeQuestionGeneration,
@@ -298,5 +299,35 @@ describe('Gemini question generation fallback', () => {
             message: 'Validating generated questions',
         });
         expect(validating.model).toBe('gemini-3.8-flash');
+    });
+
+    it('lets a question reply use the model output ceiling instead of 5000', async () => {
+        const previous = process.env.GEMINI_API_KEY;
+        process.env.GEMINI_API_KEY = 'test-key';
+        let maxOutputTokens = null;
+        const fetchImpl = async (_url, options) => {
+            maxOutputTokens = JSON.parse(options.body).generationConfig.maxOutputTokens;
+            return {
+                ok: true,
+                status: 200,
+                text: async () => JSON.stringify({
+                    candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"questions":[]}' }] } }],
+                }),
+            };
+        };
+        try {
+            await completeQuestionGeneration({
+                params: {
+                    messages: [{ role: 'user', content: 'make questions' }],
+                    max_tokens: 5000,
+                },
+                fetchImpl,
+            });
+        } finally {
+            if (previous === undefined) delete process.env.GEMINI_API_KEY;
+            else process.env.GEMINI_API_KEY = previous;
+        }
+        expect(maxOutputTokens).toBe(QUESTION_MAX_OUTPUT_TOKENS);
+        expect(QUESTION_MAX_OUTPUT_TOKENS).toBe(65536);
     });
 });
