@@ -299,6 +299,10 @@ def llm_propose_fix(
                     "Rounding: tens digit 0-4 → round down; 5-9 → round up. Example: 548→500, 639→600, sum=1100. "
                     "reason must be ONE short coherent sentence (max 200 chars). Never contradict yourself. "
                     "If bank answer+explanation are already correct, set dismiss=true, category=not_a_bug, proposed_fix=null. "
+                    "Do not dismiss only because the student picked the keyed answer. "
+                    "If the comment says a chart, graph, or figure is missing, set category=wrong_question, dismiss=false, proposed_fix=null. "
+                    "If the comment says two choices are the same, or any number in a range would be right, and you agree, set category=wrong_question, dismiss=false, proposed_fix=null. "
+                    "If the explanation names the wrong place (hundreds vs tens vs thousands), fix the explanation and do not dismiss. "
                     "If feedback is about student difficulty (not a content bug), set dismiss=true."
                 ),
             },

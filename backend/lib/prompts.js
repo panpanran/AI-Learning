@@ -10,6 +10,9 @@ Quality rules (do internally, do NOT output your work):
 - Ensure distractor options are wrong but plausible.
 - Do NOT include step-by-step working; only include a one-sentence explanation.
 - NEVER ask for a mental strategy, estimate, rounding method, or "how to add quickly". This includes algorithm / 算理 / 口算 KPs. The stem must ask for the exact numeric result (for example "What is 29 + 31?"), not "What is the mental strategy to add 29 + 31?". Do not set metadata.context to estimation, rounding, or mental strategy.
+- A fill-in must have one exact answer. Do not ask for any number in a range.
+- Do not put two options that are the same value, including equivalent fractions such as 2/5 and 4/10.
+- Do not ask for two results in one question (an estimate and an exact value, or a quotient and a remainder).
 
 If a knowledge point involves shape recognition / geometry identification (naming a shape by properties), do NOT use photos. Prefer descriptive features in text. Example: "A shape with four right angles and four equal sides is called what?"
 
@@ -28,6 +31,9 @@ If the question is about a specific bar chart, pie chart, or line graph with dat
 - 干扰项必须错误但合理。
 - 解析只写一句话，不要写详细步骤。
 - 禁止估算、四舍五入、心算策略、口算技巧题。算理/算法/口算知识点也一样：必须问精确得数（例如“29+31等于多少？”），不要问“用什么心算方法快速计算 29+31”。不要把 metadata.context 写成 estimation、rounding 或 mental strategy。
+- 填空题只能有一个确定答案，不要问“任意一个大于 A 小于 B 的数”。
+- 不要放两个数值相同的选项，包括 2/5 和 4/10 这种相等分数。
+- 不要在同一题里问两个结果（又估算又要准确值，或既问商又问余数）。
 
 图形命名/辨认题不要用照片，优先用文字描述性质。例如：“四个角都是直角，且四条边都相等的图形是什么？”
 

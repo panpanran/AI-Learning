@@ -460,6 +460,7 @@ const {
     MAX_QUESTION_TOP_UPS,
 } = require('./lib/questionTopUp');
 const { ensureQuestionFigure } = require('./lib/questionFigure');
+const { assessAndRepair } = require('./lib/questionIntegrity');
 
 // Postgres support (optional).
 const { Pool } = require('pg');
@@ -2262,6 +2263,15 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
         const candidates = [];
         for (const q of (Array.isArray(rawQuestions) ? rawQuestions : [])) {
             if (!q || (!q.content_en && !q.content_cn)) continue;
+            const integrity = assessAndRepair(q, { mode: 'generate' });
+            if (integrity.blocking.length) {
+                logImportant(
+                    '[question-integrity] drop',
+                    integrity.blocking.map((issue) => issue.code).join(','),
+                    String(q.content_en || q.content_cn || '').slice(0, 80)
+                );
+                continue;
+            }
             const shapeType = classifyQuestionShape(q, { extractOptions: extractBilingualOptions });
             if (!shapeType) continue;
             if (shapeType === 'grid_in') {

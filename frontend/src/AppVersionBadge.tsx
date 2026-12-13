@@ -14,7 +14,7 @@ export function getAppVersion(): string {
     } catch {
         // ignore
     }
-    return 'vdev'
+    return 'v2026.1213'
 }
 
 export default function AppVersionBadge() {

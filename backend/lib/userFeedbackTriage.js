@@ -7,6 +7,8 @@
  * Applying a new bank answer also rewrites history.correct for that question.
  */
 
+const { assessAndRepair, contentOptionsHash, integrityReason } = require('./questionIntegrity');
+
 const AUTO_APPLY = String(process.env.USER_FEEDBACK_AUTO_APPLY ?? '1').trim() !== '0';
 const APPLY_MIN_CONFIDENCE = Math.min(
     1,
@@ -291,6 +293,10 @@ async function llmProposeFix({ aiClient, createChatCompletionJson, question, fee
                     + 'Example: 548→500, 639→600, sum=1100. '
                     + 'reason must be ONE short coherent sentence (max 200 chars). Never contradict yourself. '
                     + 'If the bank answer and explanation are already correct, set dismiss=true, category=not_a_bug, proposed_fix=null. '
+                    + 'Do not dismiss only because the student picked the keyed answer. '
+                    + 'If the comment says a chart, graph, or figure is missing, set category=wrong_question, dismiss=false, proposed_fix=null. '
+                    + 'If the comment says two choices are the same, or any number in a range would be right, and you agree, set category=wrong_question, dismiss=false, proposed_fix=null. '
+                    + 'If the explanation names the wrong place (hundreds vs tens vs thousands), fix the explanation and do not dismiss. '
                     + 'If feedback is about student difficulty (not a content bug), set dismiss=true.',
             },
             {
@@ -527,6 +533,16 @@ async function restoreQuestionFromSnapshot(pool, questionId, snap) {
         console.error(
             '[user-feedback-triage] history rescore after revert failed:',
             e && e.message ? e.message : e
+        );
+    }
+    if (snap && Object.prototype.hasOwnProperty.call(snap, 'metadata')) {
+        const hash = contentOptionsHash(snap);
+        await pool.query(
+            `UPDATE questions
+             SET metadata = $1::jsonb,
+                 content_options_hash = $2
+             WHERE id = $3`,
+            [snap.metadata == null ? null : JSON.stringify(snap.metadata), hash, questionId]
         );
     }
 }
@@ -821,6 +837,133 @@ async function listUserFeedback(pool, {
     }));
 }
 
+function questionSnapshot(question) {
+    return {
+        ...pickQuestionSnapshot(question),
+        metadata: question && question.metadata != null ? question.metadata : null,
+    };
+}
+
+async function persistIntegrityPatch(pool, feedbackId, before, after) {
+    const fields = [];
+    const params = [];
+    const setText = (col, val) => {
+        params.push(val == null ? null : String(val));
+        fields.push(`${col} = $${params.length}`);
+    };
+    for (const col of ['content_cn', 'content_en', 'answer_cn', 'answer_en', 'explanation_cn', 'explanation_en']) {
+        if (String(before[col] || '') !== String(after[col] || '')) setText(col, after[col] || '');
+    }
+    const optionsChanged = JSON.stringify(before.options || null) !== JSON.stringify(after.options || null);
+    const metaChanged = JSON.stringify(before.metadata || null) !== JSON.stringify(after.metadata || null);
+    if (optionsChanged) {
+        params.push(after.options == null ? null : JSON.stringify(after.options));
+        fields.push(`options = $${params.length}::jsonb`);
+    }
+    if (metaChanged) {
+        params.push(after.metadata == null ? null : JSON.stringify(after.metadata));
+        fields.push(`metadata = $${params.length}::jsonb`);
+    }
+    if (!fields.length) return false;
+
+    await pool.query(
+        `UPDATE user_question_feedback
+         SET original_snapshot = $2::jsonb
+         WHERE id = $1 AND original_snapshot IS NULL`,
+        [feedbackId, JSON.stringify(questionSnapshot(before))]
+    );
+
+    const hash = contentOptionsHash(after);
+    const clash = await pool.query(
+        `SELECT id FROM questions WHERE content_options_hash = $1 AND id <> $2 LIMIT 1`,
+        [hash, before.id]
+    );
+    if (!clash.rows.length) {
+        params.push(hash);
+        fields.push(`content_options_hash = $${params.length}`);
+    }
+    params.push(before.id);
+    await pool.query(
+        `UPDATE questions SET ${fields.join(', ')} WHERE id = $${params.length}`,
+        params
+    );
+    if (String(before.answer_cn || '') !== String(after.answer_cn || '')
+        || String(before.answer_en || '') !== String(after.answer_en || '')) {
+        try {
+            await rescoreHistoryForQuestion(pool, before.id);
+        } catch (e) {
+            console.error('[user-feedback-triage] history rescore failed:', e && e.message ? e.message : e);
+        }
+    }
+    return true;
+}
+
+/**
+ * Repair a reported question when the defect is arithmetic or a missing chart.
+ * Structural ties stay acknowledged so they are not closed as "not a bug".
+ * Returns null when this report should continue to the LLM.
+ */
+async function tryApplyIntegrity(pool, item) {
+    const question = item && item.question;
+    if (!pool || !question || !Number.isInteger(Number(question.id))) return null;
+    const report = assessAndRepair(question, { mode: 'feedback' });
+    if (!report.repairs.length && !report.blocking.length) return null;
+
+    const id = Number(item.feedback_id);
+    const reason = integrityReason(report);
+    const answerChanged = String(question.answer_en || '') !== String(report.question.answer_en || '')
+        || String(question.answer_cn || '') !== String(report.question.answer_cn || '');
+    const category = report.blocking.length
+        ? 'wrong_question'
+        : (answerChanged ? 'wrong_answer' : 'wrong_explanation');
+
+    if (report.repairs.length) {
+        await persistIntegrityPatch(pool, id, question, report.question);
+    }
+
+    const proposed = {
+        reason,
+        source: 'integrity',
+        repairs: report.repairs,
+        blocking: report.blocking.map((issue) => issue.code),
+        content_en: report.question.content_en,
+        content_cn: report.question.content_cn,
+        answer_en: report.question.answer_en,
+        answer_cn: report.question.answer_cn,
+        explanation_en: report.question.explanation_en,
+        explanation_cn: report.question.explanation_cn,
+        confidence: report.blocking.length ? 0.9 : 1,
+    };
+
+    if (report.blocking.length) {
+        await pool.query(
+            `UPDATE user_question_feedback
+             SET status = 'acknowledged',
+                 category = $2,
+                 proposed_fix = $3::jsonb
+             WHERE id = $1`,
+            [id, category, JSON.stringify(proposed)]
+        );
+        return { ok: true, id, status: 'acknowledged', category, source: 'integrity', proposed };
+    }
+
+    await pool.query(
+        `UPDATE user_question_feedback
+         SET status = 'applied',
+             category = $2,
+             proposed_fix = $3::jsonb,
+             applied_at = NOW()
+         WHERE id = $1`,
+        [id, category, JSON.stringify(proposed)]
+    );
+    console.log('[user-feedback-triage] integrity applied', {
+        feedback_id: id,
+        question_id: question.id,
+        repairs: report.repairs,
+    });
+    return { ok: true, id, status: 'applied', category, source: 'integrity', proposed };
+}
+
 /**
  * Triage one feedback row by id.
  * Prefers agents LangGraph workflow when enabled; falls back to local Express path.
@@ -840,6 +983,9 @@ async function triageUserFeedbackById(pool, feedbackId, deps = {}) {
         if (!fbRes.rows[0]) return { ok: false, error: 'not_found' };
         return { ok: true, skipped: true, status: fbRes.rows[0].status };
     }
+
+    const integrity = await tryApplyIntegrity(pool, loaded[0]);
+    if (integrity) return integrity;
 
     // Agents-first (FS-20260907-agents-feedback-triage-workflow)
     try {
@@ -1227,9 +1373,17 @@ async function triageOpenUserFeedback(pool, deps = {}, { limit = 50, includeAckn
                 const chunk = ids.slice(i, i + 20);
                 const loaded = await loadFeedbackItemsForTriage(pool, chunk);
                 if (!loaded.length) continue;
+                const pending = [];
+                for (const item of loaded) {
+                    // eslint-disable-next-line no-await-in-loop
+                    const handled = await tryApplyIntegrity(pool, item);
+                    if (handled) all.push(handled);
+                    else pending.push(item);
+                }
+                if (!pending.length) continue;
                 // eslint-disable-next-line no-await-in-loop
                 const agentsResult = await runAgentsFeedbackTriage({
-                    items: loaded,
+                    items: pending,
                     autoApply: AUTO_APPLY,
                     minConfidence: APPLY_MIN_CONFIDENCE,
                     meta: { source: 'express_batch', chunk_start: i },
@@ -1293,11 +1447,21 @@ async function triageUserFeedbackBatch(pool, deps = {}, {
     const loaded = await loadFeedbackItemsForTriage(pool, feedbackIds);
     if (!loaded.length) return { items: [], results: [] };
 
+    const pending = [];
+    const integrityResults = [];
+    for (const item of loaded) {
+        // eslint-disable-next-line no-await-in-loop
+        const handled = await tryApplyIntegrity(pool, item);
+        if (handled) integrityResults.push(handled);
+        else pending.push(item);
+    }
+    if (!pending.length) return { items: loaded, results: integrityResults };
+
     try {
         const { isAgentsFeedbackTriageEnabled, runAgentsFeedbackTriage } = require('./agentClient');
         if (isAgentsFeedbackTriageEnabled()) {
             const agentsResult = await runAgentsFeedbackTriage({
-                items: loaded,
+                items: pending,
                 autoApply: AUTO_APPLY,
                 minConfidence: APPLY_MIN_CONFIDENCE,
                 meta: { source: 'express_user_batch' },
@@ -1306,11 +1470,11 @@ async function triageUserFeedbackBatch(pool, deps = {}, {
                 const applied = await applyAgentsTriageResults(pool, agentsResult.items);
                 return {
                     items: loaded,
-                    results: applied.map((x) => ({
+                    results: integrityResults.concat(applied.map((x) => ({
                         ...x,
                         source: 'agents-service',
                         batch_id: agentsResult.batch_id,
-                    })),
+                    }))),
                     batch_id: agentsResult.batch_id,
                 };
             }
@@ -1323,11 +1487,11 @@ async function triageUserFeedbackBatch(pool, deps = {}, {
     }
 
     const local = [];
-    for (const item of loaded) {
+    for (const item of pending) {
         // eslint-disable-next-line no-await-in-loop
         local.push(await triageUserFeedbackLocally(pool, item, deps));
     }
-    return { items: loaded, results: local };
+    return { items: loaded, results: integrityResults.concat(local) };
 }
 
 module.exports = {
