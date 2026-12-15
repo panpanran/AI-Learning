@@ -7,15 +7,15 @@ const { spawn } = require('child_process');
 const { buildDiagnosticEvalSamples } = require('./ragasSamples');
 const { isDiagnosticRulesEnabled, runDiagnosticRules } = require('./diagnosticEvalRules');
 const { isDiagnosticJudgeEnabled, runDiagnosticJudge } = require('./diagnosticEvalJudge');
-const { geminiApiKey } = require('./geminiGenerate');
 const { isFeedbackStoreEnabled, persistDiagnosticFeedback } = require('./feedbackStore');
 const { isAgentsServiceEnabled, runAgentsQualityAudit } = require('./agentClient');
-const { queueLangSmithFromAudit } = require('./langsmithReporter');
 
 const RAGAS_DIR = fsPath.resolve(__dirname, '..', '..', 'ragas');
 const INBOX_DIR = fsPath.join(RAGAS_DIR, 'inbox');
 const AUDIT_LOG = fsPath.join(RAGAS_DIR, 'audit_log.jsonl');
 const EVALUATE_SCRIPT = fsPath.join(RAGAS_DIR, 'evaluate_ragas.py');
+const LANGSMITH_LOOP_SCRIPT = fsPath.join(RAGAS_DIR, 'langsmith_loop.py');
+const PYTHON_SCORE_FIELDS = ['faithfulness', 'context_recall', 'answer_relevancy'];
 
 let auditChain = Promise.resolve();
 
@@ -78,6 +78,16 @@ function runProcess(cmd, args, env) {
     });
 }
 
+function langsmithKeySet(env = process.env) {
+    return Boolean(String(env.LANGSMITH_API_KEY || env.LANGCHAIN_API_KEY || '').trim());
+}
+
+function buildPythonEvalArgs(inputPath, outputPath, env = process.env) {
+    const args = [EVALUATE_SCRIPT, '--input', inputPath, '--output', outputPath, '--quiet'];
+    if (langsmithKeySet(env)) args.push('--promote-low-scores');
+    return args;
+}
+
 async function runPythonRagas(samples, batchId) {
     if (!isRagasAuditEnabled() || !samples.length) return { result: null, error: null };
 
@@ -103,12 +113,7 @@ async function runPythonRagas(samples, batchId) {
     const envLocal = fsPath.resolve(__dirname, '..', '..', '..', '.env.local');
 
     try {
-        await runProcess(python, [
-            EVALUATE_SCRIPT,
-            '--input', inputPath,
-            '--output', outputPath,
-            '--quiet',
-        ], {
+        await runProcess(python, buildPythonEvalArgs(inputPath, outputPath), {
             PYTHONIOENCODING: 'utf-8',
             DOTENV_PATH: envLocal,
         });
@@ -126,14 +131,34 @@ async function runPythonRagas(samples, batchId) {
     }
 }
 
-function mergeAnswerRelevancy(rows, pythonRows) {
+function pythonScoresFromRow(pythonRow) {
+    const scores = {};
+    if (!pythonRow || typeof pythonRow !== 'object') return scores;
+    for (const field of PYTHON_SCORE_FIELDS) {
+        const value = Number(pythonRow[field]);
+        if (Number.isFinite(value)) scores[field] = value;
+    }
+    return scores;
+}
+
+function mergePythonScores(rows, pythonRows) {
     if (!Array.isArray(rows) || !Array.isArray(pythonRows)) return rows;
     return rows.map((row, index) => {
-        const pythonRow = pythonRows[index];
-        if (!pythonRow || pythonRow.answer_relevancy == null) return row;
-        const scores = { ...(row.scores || {}), answer_relevancy: pythonRow.answer_relevancy };
-        return { ...row, scores };
+        const scores = pythonScoresFromRow(pythonRows[index]);
+        if (!Object.keys(scores).length) return row;
+        return { ...row, scores: { ...(row.scores || {}), ...scores } };
     });
+}
+
+function applyPythonAggregate(batch, pythonResult) {
+    const aggregate = pythonResult && pythonResult.aggregate;
+    if (!aggregate || typeof aggregate !== 'object') return batch;
+    const next = { ...(batch || {}) };
+    for (const field of PYTHON_SCORE_FIELDS) {
+        const value = Number(aggregate[field]);
+        if (Number.isFinite(value)) next[`mean_${field}`] = value;
+    }
+    return next;
 }
 
 async function runAgentsAuditPath({ questions, kpList, lang, meta }) {
@@ -154,13 +179,10 @@ async function runAgentsAuditPath({ questions, kpList, lang, meta }) {
     const pythonResult = pythonOutcome.result;
     let rows = agentsResult.rows || [];
     if (pythonResult && pythonResult.rows) {
-        rows = mergeAnswerRelevancy(rows, pythonResult.rows);
+        rows = mergePythonScores(rows, pythonResult.rows);
     }
 
-    const batch = { ...(agentsResult.batch || {}) };
-    if (pythonResult && pythonResult.aggregate && pythonResult.aggregate.answer_relevancy != null) {
-        batch.mean_answer_relevancy = pythonResult.aggregate.answer_relevancy;
-    }
+    const batch = applyPythonAggregate({ ...(agentsResult.batch || {}) }, pythonResult);
 
     let status = agentsResult.status || 'ok';
     if (pythonOutcome.error) status = 'partial';
@@ -200,7 +222,6 @@ async function runAgentsAuditPath({ questions, kpList, lang, meta }) {
         log: AUDIT_LOG,
     });
 
-    queueLangSmithFromAudit(auditEntry);
     return auditEntry;
 }
 
@@ -208,11 +229,7 @@ function mergeAuditRows(ruleRows, pythonRows, judgeRows) {
     return ruleRows.map((row, index) => {
         const pythonRow = Array.isArray(pythonRows) ? pythonRows[index] : null;
         const judgeRow = Array.isArray(judgeRows) ? judgeRows[index] : null;
-        const scores = {};
-
-        if (pythonRow && pythonRow.answer_relevancy != null) {
-            scores.answer_relevancy = pythonRow.answer_relevancy;
-        }
+        const scores = pythonScoresFromRow(pythonRow);
         if (judgeRow && judgeRow.scores && typeof judgeRow.scores === 'object') {
             Object.assign(scores, judgeRow.scores);
         }
@@ -256,7 +273,7 @@ async function runRagasAudit({ questions, kpList, lang, meta }) {
 
     const [judgeOutcome, pythonOutcome] = await Promise.all([
         isDiagnosticJudgeEnabled() ? runDiagnosticJudge(samples) : Promise.resolve({ rows: [], batch: {} }),
-        geminiApiKey() ? Promise.resolve({ result: null, error: null }) : runPythonRagas(samples, batchId),
+        runPythonRagas(samples, batchId),
     ]);
 
     if (pythonOutcome.error) {
@@ -269,13 +286,10 @@ async function runRagasAudit({ questions, kpList, lang, meta }) {
     const pythonResult = pythonOutcome.result;
     const judgeResult = judgeOutcome;
 
-    const batch = {
+    const batch = applyPythonAggregate({
         ...(ruleResult && ruleResult.batch ? ruleResult.batch : {}),
         ...(judgeResult && judgeResult.batch ? judgeResult.batch : {}),
-    };
-    if (pythonResult && pythonResult.aggregate && pythonResult.aggregate.answer_relevancy != null) {
-        batch.mean_answer_relevancy = pythonResult.aggregate.answer_relevancy;
-    }
+    }, pythonResult);
 
     const rows = ruleResult
         ? mergeAuditRows(
@@ -329,13 +343,75 @@ async function runRagasAudit({ questions, kpList, lang, meta }) {
         log: AUDIT_LOG,
     });
 
-    queueLangSmithFromAudit(auditEntry);
     return auditEntry;
 }
 
 /**
  * Queue diagnostic audit after diagnostic returns (non-blocking for HTTP response).
  */
+async function promoteDatasetRows(rows, { force = false, reason = 'low_score' } = {}) {
+    if (!langsmithKeySet() || !Array.isArray(rows) || !rows.length) {
+        return { added: 0, reason: 'disabled' };
+    }
+    fs.mkdirSync(INBOX_DIR, { recursive: true });
+    const inputPath = fsPath.join(INBOX_DIR, `${crypto.randomUUID()}.promote.jsonl`);
+    fs.writeFileSync(inputPath, rows.map((row) => JSON.stringify(row)).join('\n') + '\n', 'utf8');
+    const python = resolvePythonExecutable();
+    const envLocal = fsPath.resolve(__dirname, '..', '..', '..', '.env.local');
+    const args = [LANGSMITH_LOOP_SCRIPT, 'promote', '--input', inputPath, '--reason', reason];
+    if (force) args.push('--force');
+    try {
+        const { stdout } = await runProcess(python, args, {
+            PYTHONIOENCODING: 'utf-8',
+            DOTENV_PATH: envLocal,
+        });
+        const line = String(stdout || '').trim().split(/\r?\n/).filter(Boolean).pop();
+        return line ? JSON.parse(line) : { added: 0 };
+    } finally {
+        try { fs.unlinkSync(inputPath); } catch { /* ignore */ }
+    }
+}
+
+async function promoteUserFeedback(pool, { questionId, comment, category }) {
+    const qRes = await pool.query(
+        `SELECT q.content_cn, q.content_en, q.answer_cn, q.answer_en,
+                q.explanation_cn, q.explanation_en, q.knowledge_point_id,
+                k.name_en, k.name_cn, k.description
+         FROM questions q
+         LEFT JOIN knowledge_points k ON k.id = q.knowledge_point_id
+         WHERE q.id = $1
+         LIMIT 1`,
+        [questionId]
+    );
+    const q = qRes.rows[0];
+    if (!q) return;
+    const question = q.content_en || q.content_cn || '';
+    const answer = q.answer_en || q.answer_cn || '';
+    if (!question) return;
+    const kpText = [q.name_en || q.name_cn, q.description].filter(Boolean).join(': ');
+    await promoteDatasetRows([{
+        question,
+        answer,
+        contexts: kpText ? [kpText] : ['(no knowledge-point context)'],
+        ground_truth: q.explanation_en || q.explanation_cn || answer,
+        knowledge_point_id: q.knowledge_point_id != null ? Number(q.knowledge_point_id) : null,
+        reason: 'user_feedback',
+        category: category || 'other',
+        comment: String(comment || '').slice(0, 500),
+    }], { force: true, reason: 'user_feedback' });
+}
+
+function queueUserFeedbackDatasetCase(pool, { questionId, comment, category } = {}) {
+    if (!langsmithKeySet() || !pool) return;
+    const qid = Number(questionId);
+    if (!Number.isInteger(qid)) return;
+    setImmediate(() => {
+        promoteUserFeedback(pool, { questionId: qid, comment, category }).catch((err) => {
+            console.error('[langsmith] feedback dataset failed:', err && err.message ? err.message : err);
+        });
+    });
+}
+
 function queueRagasAudit(opts) {
     if (!isDiagnosticAuditEnabled()) return;
 
@@ -355,6 +431,8 @@ module.exports = {
     buildDiagnosticEvalSamples,
     auditLogMeta,
     queueRagasAudit,
+    queueUserFeedbackDatasetCase,
+    buildPythonEvalArgs,
     runRagasAudit,
     runDiagnosticRules,
     runDiagnosticJudge,

@@ -3,23 +3,11 @@ import json
 import os
 from pathlib import Path
 
-from datasets import Dataset
 from dotenv import load_dotenv
-from openai import OpenAI
-from ragas import evaluate
-from ragas.embeddings.base import embedding_factory
-from ragas.llms import llm_factory
-from ragas.metrics._answer_relevance import answer_relevancy
-from ragas.metrics._context_precision import context_precision
-from ragas.metrics._context_recall import context_recall
-from ragas.metrics._faithfulness import faithfulness
+from langsmith_loop import promote_rows, ragas_rows
+from langsmith_tracing import METRIC_NAMES, build_langchain_judge, configure_langsmith_tracing, run_ragas_evaluate
 
-METRIC_FIELDS = (
-    "faithfulness",
-    "answer_relevancy",
-    "context_precision",
-    "context_recall",
-)
+METRIC_FIELDS = METRIC_NAMES
 
 
 def load_env() -> None:
@@ -65,11 +53,6 @@ def load_jsonl(path: Path) -> list[dict]:
     return rows
 
 
-def pick_metrics(rows: list[dict]):
-    # Phase 1: diagnostic MCQ is not RAG — only answer relevancy is meaningful here.
-    return [answer_relevancy]
-
-
 def compute_aggregate(records: list[dict]) -> dict:
     aggregate: dict = {}
     for field in METRIC_FIELDS:
@@ -108,9 +91,15 @@ def main() -> None:
         help="Path to write aggregated result JSON",
     )
     parser.add_argument("--quiet", action="store_true", help="Only print output path")
+    parser.add_argument(
+        "--promote-low-scores",
+        action="store_true",
+        help="Add rows under RAGAS_LOW_SCORE to the LangSmith dataset",
+    )
     args = parser.parse_args()
 
     load_env()
+    tracing = configure_langsmith_tracing()
 
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
@@ -121,23 +110,38 @@ def main() -> None:
         raise FileNotFoundError(f"Input not found: {input_path}")
 
     rows = load_jsonl(input_path)
-    dataset = Dataset.from_list(rows)
-    metrics = pick_metrics(rows)
-
-    judge_model = os.getenv("RAGAS_JUDGE_MODEL", "gpt-4o-mini")
-    client = OpenAI(api_key=api_key)
-    llm = llm_factory(judge_model, client=client)
-    embeddings = embedding_factory("openai", model="text-embedding-3-small", client=client)
-
-    result = evaluate(dataset=dataset, metrics=metrics, llm=llm, embeddings=embeddings)
+    llm, embeddings = build_langchain_judge()
+    result = run_ragas_evaluate(
+        ragas_rows(rows),
+        llm=llm,
+        embeddings=embeddings,
+        show_progress=not args.quiet,
+    )
     records = result.to_pandas().to_dict(orient="records")
     aggregate = compute_aggregate(records)
+    merged = []
+    for index, row in enumerate(rows):
+        scored = records[index] if index < len(records) else {}
+        item = dict(row)
+        for name in METRIC_FIELDS:
+            if isinstance(scored, dict) and name in scored:
+                item[name] = scored.get(name)
+        merged.append(item)
 
     result_dict = sanitize_for_json({
         "aggregate": aggregate,
         "rows": records,
-        "metrics": [getattr(m, "name", str(m)) for m in metrics],
+        "metrics": list(METRIC_FIELDS),
+        "langsmith": {
+            "tracing": tracing,
+            "project": os.getenv("LANGCHAIN_PROJECT") if tracing else None,
+        },
     })
+    if args.promote_low_scores:
+        try:
+            result_dict["langsmith_dataset"] = promote_rows(merged, reason="low_score")
+        except Exception as exc:
+            result_dict["langsmith_dataset"] = {"added": 0, "error": str(exc)[:300]}
 
     output_path = Path(args.output).resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)

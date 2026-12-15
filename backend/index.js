@@ -4407,6 +4407,11 @@ app.post('/api/user-feedback', async (req, res) => {
             aiClient: getOpenAI(),
             createChatCompletionJson,
         });
+        require('./lib/ragasAuditor').queueUserFeedbackDatasetCase(pool, {
+            questionId,
+            comment,
+            category,
+        });
 
         return res.json({ ok: true, feedback: saved, triage: 'queued' });
     } catch (e) {
