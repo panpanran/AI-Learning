@@ -10,6 +10,7 @@ const { isDiagnosticJudgeEnabled, runDiagnosticJudge } = require('./diagnosticEv
 const { geminiApiKey } = require('./geminiGenerate');
 const { isFeedbackStoreEnabled, persistDiagnosticFeedback } = require('./feedbackStore');
 const { isAgentsServiceEnabled, runAgentsQualityAudit } = require('./agentClient');
+const { queueLangSmithFromAudit } = require('./langsmithReporter');
 
 const RAGAS_DIR = fsPath.resolve(__dirname, '..', '..', 'ragas');
 const INBOX_DIR = fsPath.join(RAGAS_DIR, 'inbox');
@@ -199,6 +200,7 @@ async function runAgentsAuditPath({ questions, kpList, lang, meta }) {
         log: AUDIT_LOG,
     });
 
+    queueLangSmithFromAudit(auditEntry);
     return auditEntry;
 }
 
@@ -327,6 +329,7 @@ async function runRagasAudit({ questions, kpList, lang, meta }) {
         log: AUDIT_LOG,
     });
 
+    queueLangSmithFromAudit(auditEntry);
     return auditEntry;
 }
 

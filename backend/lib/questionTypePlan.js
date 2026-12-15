@@ -3,8 +3,7 @@
 const { parseRational } = require('./gridInAnswer');
 
 /**
- * FS-20261024-math-grid-in
- * Math: ⌊N/5⌋ grid_in slots (N=5 → one), placed at end of each 5-block by default.
+ * Math: 2 grid_in slots in every block of 5 (N=5 → two), placed at the end of the block.
  */
 
 function subjectSupportsGridIn(subjectCode) {
@@ -19,11 +18,11 @@ function buildQuestionTypePlan(numQuestions, subjectCode) {
     const plan = Array.from({ length: n }, () => 'mcq');
     if (!subjectSupportsGridIn(subjectCode) || n < 5) return plan;
 
-    const gridCount = Math.floor(n / 5);
-    for (let g = 0; g < gridCount; g++) {
-        // 0-based: slots 4, 9, 14, ... (last of each block of 5)
-        const idx = g * 5 + 4;
-        if (idx < n) plan[idx] = 'grid_in';
+    const blocks = Math.floor(n / 5);
+    for (let block = 0; block < blocks; block++) {
+        const end = block * 5 + 4;
+        if (end < n) plan[end] = 'grid_in';
+        if (end - 1 < n) plan[end - 1] = 'grid_in';
     }
     return plan;
 }

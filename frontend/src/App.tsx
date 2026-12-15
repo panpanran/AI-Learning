@@ -567,14 +567,27 @@ function App() {
     // Load grades for DB-driven dropdown
     useEffect(() => {
         if (!token || hasSelected) return;
+        let cancelled = false;
         (async () => {
-            try {
-                const r = await API.get('/api/meta/grades');
-                setGrades((r && r.data && r.data.grades) || []);
-            } catch (e) {
-                setGrades([]);
+            for (let attempt = 0; attempt < 3 && !cancelled; attempt++) {
+                try {
+                    const r = await API.get('/api/meta/grades');
+                    const items = (r && r.data && r.data.grades) || [];
+                    if (cancelled) return;
+                    if (items.length || attempt === 2) {
+                        setGrades(items);
+                        return;
+                    }
+                } catch {
+                    if (cancelled || attempt === 2) {
+                        setGrades([]);
+                        return;
+                    }
+                }
+                await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
             }
         })();
+        return () => { cancelled = true; };
     }, [token, hasSelected])
 
     // When grade changes, reset subject and load allowed subjects for that grade
@@ -593,14 +606,27 @@ function App() {
             setSelectedKnowledgePointIds([]);
         }
         prevGradeIdRef.current = gradeId;
+        let cancelled = false;
         (async () => {
-            try {
-                const r = await API.get('/api/meta/grade-subjects', { params: { grade_id: gradeId } });
-                setGradeSubjects((r && r.data && r.data.items) || []);
-            } catch (e) {
-                setGradeSubjects([]);
+            for (let attempt = 0; attempt < 3 && !cancelled; attempt++) {
+                try {
+                    const r = await API.get('/api/meta/grade-subjects', { params: { grade_id: gradeId } });
+                    const items = (r && r.data && r.data.items) || [];
+                    if (cancelled) return;
+                    if (items.length || attempt === 2) {
+                        setGradeSubjects(items);
+                        return;
+                    }
+                } catch (e) {
+                    if (cancelled || attempt === 2) {
+                        if (!cancelled) setGradeSubjects([]);
+                        return;
+                    }
+                }
+                await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
             }
         })();
+        return () => { cancelled = true; };
     }, [gradeId, hasSelected])
 
     useEffect(() => {

@@ -2326,10 +2326,17 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
         dbStructuralKeysEarly = new Set();
     }
 
-    const takeCandidates = async (rawQuestions) => {
+    const takeCandidates = async (rawQuestions, typePlan) => {
+        const plannedTypes = Array.isArray(typePlan) ? typePlan : [];
         const candidates = [];
-        for (const q of (Array.isArray(rawQuestions) ? rawQuestions : [])) {
-            if (!q || (!q.content_en && !q.content_cn)) continue;
+        const rawList = Array.isArray(rawQuestions) ? rawQuestions : [];
+        for (let rawIndex = 0; rawIndex < rawList.length; rawIndex++) {
+            const source = rawList[rawIndex];
+            if (!source || (!source.content_en && !source.content_cn)) continue;
+            const plannedType = plannedTypes[rawIndex] === 'grid_in' ? 'grid_in' : null;
+            const q = plannedType === 'grid_in'
+                ? { ...source, options: null, type: 'grid_in', question_type: 'grid_in' }
+                : source;
             const integrity = assessAndRepair(q, { mode: 'generate' });
             if (integrity.blocking.length) {
                 logImportant(
@@ -2340,6 +2347,7 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
                 continue;
             }
             const shapeType = classifyQuestionShape(q, { extractOptions: extractBilingualOptions });
+            if (plannedType === 'grid_in' && shapeType !== 'grid_in') continue;
             if (!shapeType) continue;
             if (shapeType === 'grid_in') {
                 const answerEn = (q.answer_en || '').toString().trim();
@@ -2451,7 +2459,7 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
         });
     };
 
-    const accepted = await takeCandidates(gen.questions);
+    const accepted = await takeCandidates(gen.questions, question_types_plan);
     assignKnowledgePoints(accepted, knowledge_point_ids_plan);
 
     // Rank candidates by distance to avoidMetadataObjects (farthest first).
@@ -2545,7 +2553,7 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
             gridTarget,
             gridHave: countGridIn(questionsOut) + countGridIn(acceptedForInsert),
             attempt: topUpAttempt,
-            maxAttempts: MAX_QUESTION_TOP_UPS,
+            maxAttempts: 4,
             exactAsk: isExactAsk,
         });
         if (!spec) break;
@@ -2575,7 +2583,7 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
             logImportant('[dbFirstSelectAndMaybeGenerateWithGpt] top-up unreadable JSON');
             continue;
         }
-        const more = await takeCandidates(nextGen.questions);
+        const more = await takeCandidates(nextGen.questions, spec.types);
         assignKnowledgePoints(more, nextBatch.kpPlan);
         let kept = more;
         try {

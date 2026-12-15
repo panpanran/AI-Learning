@@ -19,6 +19,7 @@ const { completeQuestionGeneration, geminiApiKey } = require('../lib/geminiGener
 const { claimGenerationRun } = require('../lib/generationProgress');
 const { runBankFirstThenAgents } = require('../lib/diagnosticBankFirst');
 const { parseKnowledgePointIds } = require('../lib/curriculumPlan');
+const { continuationTypePlan } = require('../lib/questionTopUp');
 const { dropMentalStrategyQuestions } = require('../lib/stemPolicy');
 const {
     buildQuestionTypePlan,
@@ -450,6 +451,10 @@ function registerDiagnosticRoutes({ app, deps }) {
 
             const knowledgePointIdsPlanForNumQuestions = await buildPlan(knowledgePointsForPrompt, numQuestions);
             const questionTypesPlan = buildQuestionTypePlan(numQuestions, subjectCode);
+            const gridNeeded = countGridIn(questionTypesPlan);
+            const packReady = (list) => Array.isArray(list)
+                && list.length >= numQuestions
+                && countGridIn(list) >= gridNeeded;
             setProgress('planning', 16, 'Planning knowledge point coverage');
 
             // Weak / focus KPs from history scores (same rule as Express DB-first).
@@ -638,6 +643,7 @@ function registerDiagnosticRoutes({ app, deps }) {
             // FS-20261024: agents gen when flag on (shortfall or empty bank).
             if (isAgentsDiagnosticRunEnabled()) {
                 try {
+                    let bankHeld = [];
                     const bankFirst = await runBankFirstThenAgents({
                         numQuestions,
                         agentsEnabled: true,
@@ -666,9 +672,11 @@ function registerDiagnosticRoutes({ app, deps }) {
                             });
                             if (bankRes && bankRes.error) {
                                 diagLog('[diagnostic] bank-first select error:', bankRes.error);
+                                bankHeld = [];
                                 return [];
                             }
-                            return (bankRes && bankRes.questionsOut) ? bankRes.questionsOut : [];
+                            bankHeld = (bankRes && bankRes.questionsOut) ? bankRes.questionsOut : [];
+                            return bankHeld;
                         },
                         runAgents: async (askN) => {
                             setProgress('generating', 40, 'AI agents are generating questions');
@@ -678,6 +686,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                                 ? knowledgePointsForPrompt.filter((kp) => focusSet.has(Number(kp.id)))
                                 : knowledgePointsForPrompt);
                             const agentsKpList = kpListForAgents.length ? kpListForAgents : knowledgePointsForPrompt;
+                            const gridStill = Math.max(0, gridNeeded - countGridIn(bankHeld));
                             const agentsResult = await runAgentsDiagnosticRun({
                                 numQuestions: askN,
                                 kpList: agentsKpList,
@@ -691,7 +700,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                                 feedbackContext,
                                 avoidMetadata: [],
                                 persist: Boolean(useDb),
-                                questionTypesPlan: buildQuestionTypePlan(askN, subjectCode),
+                                questionTypesPlan: continuationTypePlan(askN, Math.min(askN, gridStill)),
                             });
                             if (!agentsResult || !Array.isArray(agentsResult.questions) || !agentsResult.questions.length) {
                                 return null;
@@ -710,7 +719,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                     if (bankFirst && Array.isArray(bankFirst.questions)) {
                         bankFirst.questions = dropMentalStrategyQuestions(bankFirst.questions);
                     }
-                    if (bankFirst && Array.isArray(bankFirst.questions) && bankFirst.questions.length >= numQuestions) {
+                    if (bankFirst && Array.isArray(bankFirst.questions) && packReady(bankFirst.questions)) {
                         diagLog('[diagnostic] bank-first+agents source=', bankFirst.source,
                             'agentsCalled=', bankFirst.agentsCalled, 'askAgents=', bankFirst.askAgents);
                         return respondDiagnosticQuestions(
@@ -900,7 +909,7 @@ function registerDiagnosticRoutes({ app, deps }) {
             };
             const usedHashes = new Set(questionsOut.map(q => q && q.content_options_hash).filter(Boolean));
 
-            if (questionsOut.length < numQuestions) {
+            if (!packReady(questionsOut)) {
                 diagLog('[diagnostic] still not enough after DB fetch; will insert GPT-generated questions');
                 let returnPool = accepted;
 
@@ -1039,7 +1048,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                     const semanticThreshold = clamp01(Math.max(Number(semanticThresholdBase) || 0.92, 0.92) + relaxStep * 0.03) ?? 0.96;
 
                     // Last attempt drops the type quota so a short pool of one type cannot fail the whole diagnostic.
-                    const strictQuota = attempt < maxFillAttempts - 1;
+                    const strictQuota = true;
                     const left = quotaLeft();
                     const unused = (returnPool || []).filter(q => q && !usedHashes.has(q.content_options_hash));
                     const availGrid = unused.filter(q => typeOf(q) === 'grid_in').length;
@@ -1060,6 +1069,10 @@ function registerDiagnosticRoutes({ app, deps }) {
                     for (const q of (returnPool || [])) {
                         if (questionsOut.length >= numQuestions) break;
                         if (!q || usedHashes.has(q.content_options_hash)) continue;
+                        if (!dropMentalStrategyQuestions([q]).length) {
+                            if (q.content_options_hash) usedHashes.add(q.content_options_hash);
+                            continue;
+                        }
                         if (strictQuota && quotaLeft()[typeOf(q)] <= 0) continue;
 
                         if (enableMetadataDedupe && pcForMetadata && q) {
@@ -1224,18 +1237,14 @@ function registerDiagnosticRoutes({ app, deps }) {
                 questionsOut = dropMentalStrategyQuestions(questionsOut);
                 questionsOut = orderByTypePlan(questionsOut.slice(0, numQuestions), questionTypesPlan);
 
-                if (!questionsOut.length) {
+                if (!packReady(questionsOut)) {
                     return sendError(500, {
                         error: 'Failed to generate enough unique questions',
                         requested: numQuestions,
-                        returned: 0,
-                        hint: 'Try increasing dedupe thresholds or increase DIAGNOSTIC_FILL_ATTEMPTS.',
-                    });
-                }
-                if (questionsOut.length < numQuestions) {
-                    diagLog('[diagnostic] returning the questions already selected', {
                         returned: questionsOut.length,
-                        requested: numQuestions,
+                        grid_in: countGridIn(questionsOut),
+                        grid_needed: gridNeeded,
+                        hint: 'The set must contain 5 questions, including the planned fill-in questions.',
                     });
                 }
 

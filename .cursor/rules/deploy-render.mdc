@@ -1,0 +1,19 @@
+---
+description: After app changes, push to Render without waiting to be asked
+alwaysApply: true
+---
+
+# Deploy to Render without asking
+
+When a change to Max AI Learning is ready, push it to Render in the same turn. Do not ask the user to say "update Render" or "push".
+
+## Do
+
+1. Bump the frontend fallback in `frontend/src/AppVersionBadge.tsx` to `vYYYY.MMDD` for today in America/New_York. The live badge is the build stamp `vYYYY.MMDD.HHmm` from `frontend/vite.config.js`.
+2. Commit only the files for this change. Author via `git -c user.name=panpanran -c user.email=panpanran@users.noreply.github.com`. Never change git config.
+3. Push `master` to `origin` (`https://github.com/panpanran/AI-Learning`). Render auto-builds the backend (`srv-d5slfi49c44c739chmv0`) and the static site (`srv-d5sjua7fte5s73cdo90g`, https://www.maxaionline.org).
+4. Confirm the live frontend bundle is new and the backend route you changed responds.
+
+## Do not commit
+
+`node_modules`, `frontend/dist`, `frontend/.env.local`, `.env.local`, secrets, or unrelated dirty files. Never `git add -A`.

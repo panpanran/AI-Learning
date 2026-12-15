@@ -76,6 +76,15 @@
     --muted: #6b7280;
     --accent: #2563eb;
     --accent-2: #06b6d4;
+    color-scheme: light;
+}
+
+/* Windows dark mode paints the native menu dark while option text stays dark. */
+select,
+select option {
+    color-scheme: light;
+    background-color: #ffffff;
+    color: #111827;
 }
 
 body {

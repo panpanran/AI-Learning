@@ -22,9 +22,10 @@ describe('gridInAnswersEqual', () => {
 });
 
 describe('buildQuestionTypePlan', () => {
-    it('math N=5 → 4 mcq + 1 grid_in', () => {
+    it('math N=5 → 3 mcq + 2 grid_in', () => {
         expect(subjectSupportsGridIn('math')).toBe(true);
-        expect(buildQuestionTypePlan(5, 'math')).toEqual(['mcq', 'mcq', 'mcq', 'mcq', 'grid_in']);
+        expect(buildQuestionTypePlan(5, 'math')).toEqual(['mcq', 'mcq', 'mcq', 'grid_in', 'grid_in']);
+        expect(buildQuestionTypePlan(10, 'math').filter((t) => t === 'grid_in')).toHaveLength(4);
     });
 
     it('non-math → all mcq', () => {

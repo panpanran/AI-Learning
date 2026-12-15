@@ -50,9 +50,9 @@ describe('pickWithTypeQuota', () => {
 describe('orderByTypePlan', () => {
     it('moves the grid_in to the planned last slot and keeps MCQ options', () => {
         const plan = buildQuestionTypePlan(5, 'math');
-        const out = orderByTypePlan([mcq(1), grid(2), mcq(3), mcq(4), mcq(5)], plan);
-        expect(out.map(q => q.type)).toEqual(['mcq', 'mcq', 'mcq', 'mcq', 'grid_in']);
-        expect(out.slice(0, 4).every(q => q.options && q.options.en.length === 4)).toBe(true);
+        const out = orderByTypePlan([mcq(1), grid(2), mcq(3), mcq(4), grid(5)], plan);
+        expect(out.map(q => q.type)).toEqual(['mcq', 'mcq', 'mcq', 'grid_in', 'grid_in']);
+        expect(out.slice(0, 3).every(q => q.options && q.options.en.length === 4)).toBe(true);
     });
 
     it('keeps every item when types do not match the plan', () => {
