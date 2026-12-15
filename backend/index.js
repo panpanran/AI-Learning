@@ -461,6 +461,7 @@ const {
 } = require('./lib/questionTopUp');
 const { ensureQuestionFigure } = require('./lib/questionFigure');
 const { assessAndRepair } = require('./lib/questionIntegrity');
+const { ensureCurricula } = require('./lib/curricula/seed');
 
 // Postgres support (optional).
 const { Pool } = require('pg');
@@ -982,6 +983,14 @@ async function ensureTables() {
         } catch (e) {
             console.warn('Meta seed failed (non-fatal).', e.message || e);
         }
+        try {
+            const curriculumSeed = await ensureCurricula(pool);
+            if (curriculumSeed && curriculumSeed.length) {
+                console.log('[curricula] seeded', curriculumSeed.map((row) => `${row.seeded} lessons`).join(', '));
+            }
+        } catch (e) {
+            console.warn('Curriculum seed failed (non-fatal).', e.message || e);
+        }
 
         try {
             // Backfill users.grade_id/subject_id from legacy grade/subject string columns
@@ -1049,6 +1058,64 @@ app.get('/api/meta/grade-subjects', async (req, res) => {
             [gradeId]
         );
         return res.json({ items: r.rows });
+    } catch (e) {
+        return res.status(500).json({ error: 'DB error' });
+    }
+});
+
+app.get('/api/meta/curricula', async (req, res) => {
+    await ensureDbInitialized();
+    if (!useDb) return res.json({ curricula: [], dbDisabled: true });
+    const gradeId = req.query && req.query.grade_id != null ? Number(req.query.grade_id) : null;
+    const subjectId = req.query && req.query.subject_id != null ? Number(req.query.subject_id) : null;
+    if (!Number.isInteger(gradeId) || gradeId <= 0 || !Number.isInteger(subjectId) || subjectId <= 0) {
+        return res.status(400).json({ error: 'grade_id and subject_id are required' });
+    }
+    try {
+        const r = await pool.query(
+            `SELECT c.id, c.code, c.name_zh, c.name_en, c.lesson_count
+             FROM curricula c
+             JOIN grades g ON g.code = c.grade_code
+             JOIN subjects s ON s.code = c.subject_code
+             WHERE g.id = $1
+               AND s.id = $2
+               AND c.is_active = TRUE
+             ORDER BY c.id ASC`,
+            [gradeId, subjectId]
+        );
+        return res.json({ curricula: r.rows });
+    } catch (e) {
+        return res.status(500).json({ error: 'DB error' });
+    }
+});
+
+app.get('/api/meta/knowledge-points', async (req, res) => {
+    await ensureDbInitialized();
+    if (!useDb) return res.json({ knowledge_points: [], dbDisabled: true });
+    const gradeId = req.query && req.query.grade_id != null ? Number(req.query.grade_id) : null;
+    const subjectId = req.query && req.query.subject_id != null ? Number(req.query.subject_id) : null;
+    if (!Number.isInteger(gradeId) || gradeId <= 0 || !Number.isInteger(subjectId) || subjectId <= 0) {
+        return res.status(400).json({ error: 'grade_id and subject_id are required' });
+    }
+    const rawBook = req.query ? req.query.curriculum_id : null;
+    const gradeTopics = rawBook == null || rawBook === '' || rawBook === 'grade' || rawBook === '0';
+    const curriculumId = gradeTopics ? null : Number(rawBook);
+    if (!gradeTopics && (!Number.isInteger(curriculumId) || curriculumId <= 0)) {
+        return res.status(400).json({ error: 'curriculum_id is invalid' });
+    }
+    try {
+        const r = await pool.query(
+            `SELECT kp.id, kp.name_cn, kp.name_en, kp.unit_name_cn, kp.unit_name_en, kp.sort_order
+             FROM knowledge_points kp
+             JOIN grade_subjects gs ON gs.id = kp.grade_subject_id
+             WHERE gs.grade_id = $1
+               AND gs.subject_id = $2
+               AND (kp.is_active IS NULL OR kp.is_active = TRUE)
+               AND kp.curriculum_id IS NOT DISTINCT FROM $3
+             ORDER BY kp.sort_order NULLS LAST, kp.id ASC`,
+            [gradeId, subjectId, curriculumId]
+        );
+        return res.json({ knowledge_points: r.rows });
     } catch (e) {
         return res.status(500).json({ error: 'DB error' });
     }

@@ -18,6 +18,7 @@ const { isAgentsDiagnosticRunEnabled, runAgentsDiagnosticRun } = require('../lib
 const { completeQuestionGeneration, geminiApiKey } = require('../lib/geminiGenerate');
 const { claimGenerationRun } = require('../lib/generationProgress');
 const { runBankFirstThenAgents } = require('../lib/diagnosticBankFirst');
+const { parseKnowledgePointIds } = require('../lib/curriculumPlan');
 const { dropMentalStrategyQuestions } = require('../lib/stemPolicy');
 const {
     buildQuestionTypePlan,
@@ -132,8 +133,12 @@ function registerDiagnosticRoutes({ app, deps }) {
 
     // Generate a diagnostic tailored to the student.
     app.post('/api/generate/diagnostic', async (req, res) => {
-        const { token, grade, subject, grade_id, subject_id, lang, progress_id } = req.body;
+        const { token, grade, subject, grade_id, subject_id, lang, progress_id, curriculum_id, knowledge_point_ids } = req.body;
         let progressUserId = null;
+        let curriculumResponse = null;
+        let activeCurriculum = null;
+        let userSelectedKnowledgePoints = false;
+        const requestedKnowledgePointIds = parseKnowledgePointIds(knowledge_point_ids);
         const setProgress = (stage, percent, message, error = null, model = undefined) => {
             if (typeof updateGenerationProgress !== 'function' || progressUserId == null) return;
             const patch = { stage, percent, message, error };
@@ -150,6 +155,9 @@ function registerDiagnosticRoutes({ app, deps }) {
         };
         res.json = (body) => {
             try {
+                if (body && Array.isArray(body.questions) && curriculumResponse) {
+                    body.curriculum = curriculumResponse;
+                }
                 if (body && Array.isArray(body.questions) && progress_id && progressUserId != null && typeof updateGenerationProgress === 'function') {
                     updateGenerationProgress(progress_id, progressUserId, {
                         stage: 'completed',
@@ -316,6 +324,32 @@ function registerDiagnosticRoutes({ app, deps }) {
                 }
             }
 
+            const requestedCurriculumId = curriculum_id != null && curriculum_id !== '' ? Number(curriculum_id) : null;
+            if (requestedCurriculumId != null) {
+                if (!Number.isInteger(requestedCurriculumId) || requestedCurriculumId <= 0) {
+                    return res.status(400).json({ error: 'curriculum_id must be a textbook id.' });
+                }
+                if (!useDb) {
+                    return res.status(400).json({ error: 'Textbook selection needs the question database.' });
+                }
+                const curriculumRow = await pool.query(
+                    `SELECT c.id, c.code, c.name_zh, c.name_en, c.lesson_count
+                     FROM curricula c
+                     JOIN grades g ON g.code = c.grade_code
+                     JOIN subjects s ON s.code = c.subject_code
+                     WHERE c.id = $1
+                       AND c.is_active = TRUE
+                       AND g.id = $2
+                       AND s.id = $3
+                     LIMIT 1`,
+                    [requestedCurriculumId, useGradeId, useSubjectId]
+                );
+                activeCurriculum = curriculumRow.rows[0] || null;
+                if (!activeCurriculum) {
+                    return res.status(400).json({ error: 'This textbook is not available for the selected grade and subject.' });
+                }
+            }
+
             let knowledgePointsForPrompt = [];
             let allowedKnowledgePointIds = new Set();
             if (useDb) {
@@ -326,9 +360,11 @@ function registerDiagnosticRoutes({ app, deps }) {
                     const kpRes = await pool.query(
                         `SELECT id, name_cn, name_en, unit_name_cn, unit_name_en, description, difficulty_avg, sort_order
                          FROM knowledge_points
-                         WHERE grade_subject_id=$1 AND (is_active IS NULL OR is_active = TRUE)
+                         WHERE grade_subject_id=$1
+                           AND (is_active IS NULL OR is_active = TRUE)
+                           AND curriculum_id IS NOT DISTINCT FROM $2
                          ORDER BY sort_order NULLS LAST, id ASC`,
-                        [gradeSubjectId]
+                        [gradeSubjectId, activeCurriculum ? Number(activeCurriculum.id) : null]
                     );
                     knowledgePointsForPrompt = kpRes.rows.map(r => ({
                         id: r.id,
@@ -347,9 +383,40 @@ function registerDiagnosticRoutes({ app, deps }) {
                 }
                 if (!knowledgePointsForPrompt.length) {
                     return res.status(400).json({
-                        error: 'No knowledge points seeded for this grade+subject. Please seed knowledge_points first.',
+                        error: activeCurriculum
+                            ? 'No lessons seeded for this textbook.'
+                            : 'No knowledge points seeded for this grade+subject. Please seed knowledge_points first.',
                         grade_subject_id: gradeSubjectId
                     });
+                }
+                if (requestedKnowledgePointIds.length || activeCurriculum) {
+                    const catalogCount = knowledgePointsForPrompt.length;
+                    const allowed = new Set(knowledgePointsForPrompt.map((kp) => Number(kp.id)));
+                    const picked = requestedKnowledgePointIds.filter((id) => allowed.has(id));
+                    if (!picked.length) {
+                        return res.status(400).json({
+                            error: 'Select at least one knowledge point from this textbook.',
+                        });
+                    }
+                    // The picks are only the pool. Planning inside that pool stays the same:
+                    // unpracticed points first, more bank questions from weaker ones, feedback included.
+                    const pickedSet = new Set(picked);
+                    knowledgePointsForPrompt = knowledgePointsForPrompt.filter((kp) => pickedSet.has(Number(kp.id)));
+                    allowedKnowledgePointIds = pickedSet;
+                    userSelectedKnowledgePoints = true;
+                    lessonBilingual.explanation_cn = `这套题只从你选的 ${picked.length} 个知识点里出，会优先没做过的，并多出以前比较弱的。`;
+                    lessonBilingual.explanation_en = `These questions stay inside the ${picked.length} knowledge points you selected, preferring ones you have not practiced and giving more questions to ones you previously found harder.`;
+                    if (activeCurriculum) {
+                        curriculumResponse = {
+                            id: Number(activeCurriculum.id),
+                            code: activeCurriculum.code,
+                            name_zh: activeCurriculum.name_zh,
+                            name_en: activeCurriculum.name_en,
+                            lesson_count: Number(activeCurriculum.lesson_count) || catalogCount,
+                            selected_count: picked.length,
+                            lesson: null,
+                        };
+                    }
                 }
             } else {
                 knowledgePointsForPrompt = [
@@ -431,6 +498,37 @@ function registerDiagnosticRoutes({ app, deps }) {
                     diagLog('[diagnostic] early focusKnowledgePoints failed:', e && e.message ? e.message : e);
                 }
             }
+            if (userSelectedKnowledgePoints && !focusKnowledgePoints.length) {
+                focusKnowledgePoints = [...new Set(
+                    knowledgePointIdsPlanForNumQuestions.map(Number).filter((id) => Number.isInteger(id))
+                )];
+            }
+            if (userSelectedKnowledgePoints) {
+                const keep = new Set([
+                    ...knowledgePointIdsPlanForNumQuestions.map(Number),
+                    ...focusKnowledgePoints.map(Number),
+                ].filter((id) => Number.isInteger(id)));
+                const narrowed = knowledgePointsForPrompt.filter((kp) => keep.has(Number(kp.id)));
+                if (narrowed.length) knowledgePointsForPrompt = narrowed;
+                const planIds = [...new Set(knowledgePointIdsPlanForNumQuestions.map(Number).filter((id) => Number.isInteger(id)))];
+                if (planIds.length === 1) {
+                    const only = knowledgePointsForPrompt.find((kp) => Number(kp.id) === planIds[0]);
+                    if (only) {
+                        lessonBilingual.title_cn = only.name_cn || lessonBilingual.title_cn;
+                        lessonBilingual.title_en = only.name_en || lessonBilingual.title_en;
+                        if (curriculumResponse) {
+                            curriculumResponse.lesson = {
+                                id: Number(only.id),
+                                name_cn: only.name_cn,
+                                name_en: only.name_en,
+                                unit_name_cn: only.unit_name_cn,
+                                unit_name_en: only.unit_name_en,
+                                sort_order: only.sort_order,
+                            };
+                        }
+                    }
+                }
+            }
 
             const student_profile = {
                 id: user.id,
@@ -444,10 +542,14 @@ function registerDiagnosticRoutes({ app, deps }) {
                 focus_knowledge_points: focusKnowledgePoints,
             };
             const gradeGuidance = getGradeGuidance({ useLang, studentProfile: student_profile, gradeLevel, gradeCode, subjectCode });
+            const feedbackKnowledgePointIds = [...new Set([
+                ...(Array.isArray(knowledgePointIdsPlanForNumQuestions) ? knowledgePointIdsPlanForNumQuestions : []),
+                ...focusKnowledgePoints,
+            ].map(Number).filter((id) => Number.isInteger(id)))];
             const feedbackContext = await loadFeedbackContextForPrompt(pool, {
                 gradeId: useGradeId,
                 subjectId: useSubjectId,
-                knowledgePointIds: knowledgePointIdsPlanForNumQuestions,
+                knowledgePointIds: feedbackKnowledgePointIds,
                 lang: useLang,
             });
 

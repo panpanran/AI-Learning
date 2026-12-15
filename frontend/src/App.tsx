@@ -13,7 +13,7 @@ import { parseQuestionChart, displayQuestionStem } from './parseQuestionChart'
 import { parseQuestionFigure } from './parseQuestionFigure'
 import GenerationProgressBar from './GenerationProgressBar'
 import { beginGenerationProgress, fetchGenerationProgress, watchGenerationJob, type GenerationProgressState } from './generationProgress'
-import { speakText } from './speakText'
+import { notifyQuestionsReady, requestQuestionNotification, speakText } from './speakText'
 import './index.css'
 
 function feDiagLog(...args: any[]) {
@@ -76,6 +76,12 @@ function App() {
     const [gradeId, setGradeId] = useState('')
     const [gradeSubjects, setGradeSubjects] = useState([] as any[])
     const [subjectId, setSubjectId] = useState('')
+    const [curricula, setCurricula] = useState([] as any[])
+    const [curriculaLoading, setCurriculaLoading] = useState(false)
+    const [curriculumId, setCurriculumId] = useState('')
+    const [knowledgePoints, setKnowledgePoints] = useState([] as any[])
+    const [knowledgePointsLoading, setKnowledgePointsLoading] = useState(false)
+    const [selectedKnowledgePointIds, setSelectedKnowledgePointIds] = useState([] as string[])
     const [showMenu, setShowMenu] = useState(false);
     const [homeTab, setHomeTab] = useState<'home' | 'history'>('home');
 
@@ -106,7 +112,9 @@ function App() {
             if (valid) {
                 setGradeId(g);
                 setSubjectId(sub);
-                try { localStorage.setItem('last_selection', JSON.stringify({ gradeId: g, subjectId: sub })); } catch { }
+                if (p.curriculumId != null) setCurriculumId(String(p.curriculumId));
+                if (Array.isArray(p.knowledgePointIds)) setSelectedKnowledgePointIds(p.knowledgePointIds.map((id: any) => String(id)));
+                try { localStorage.setItem('last_selection', JSON.stringify({ gradeId: g, subjectId: sub, curriculumId: p.curriculumId != null ? String(p.curriculumId) : '', knowledgePointIds: Array.isArray(p.knowledgePointIds) ? p.knowledgePointIds.map((id: any) => String(id)) : [] })); } catch { }
                 setHasSelected(true);
                 setDiagnosticError(null);
             } else {
@@ -114,6 +122,8 @@ function App() {
                 if (last.valid) {
                     setGradeId(last.gradeId);
                     setSubjectId(last.subjectId);
+                    setCurriculumId(last.curriculumId);
+                    setSelectedKnowledgePointIds(last.knowledgePointIds);
                     setHasSelected(true);
                     setDiagnosticError(null);
                 }
@@ -132,6 +142,8 @@ function App() {
                 if (last.valid) {
                     setGradeId(last.gradeId)
                     setSubjectId(last.subjectId)
+                    setCurriculumId(last.curriculumId)
+                    setSelectedKnowledgePointIds(last.knowledgePointIds)
                     setHasSelected(true)
                     setDiagnosticError(null)
                 }
@@ -222,6 +234,30 @@ function App() {
         return (subjectOptions || []).find((s: any) => String(s?.subject_id ?? s?.id ?? '') === sid) || null
     }, [subjectId, subjectOptions])
 
+    const isMathSubject = String(selectedSubject?.subject_code || '').toLowerCase() === 'math'
+    const textbookRequired = isMathSubject && (curriculaLoading || curricula.length > 0)
+    const needsKnowledgePoints = isMathSubject && !!curriculumId && (knowledgePointsLoading || knowledgePoints.length > 0)
+    const missingKnowledgePoints = needsKnowledgePoints && selectedKnowledgePointIds.length === 0
+    const knowledgePointGroups = useMemo(() => {
+        const groups: { key: string, name: string, items: any[] }[] = []
+        const index = new Map<string, { key: string, name: string, items: any[] }>()
+        const zh = i18n.language === 'zh'
+        for (const kp of knowledgePoints) {
+            const name = zh
+                ? (kp.unit_name_cn || kp.unit_name_en || '')
+                : (kp.unit_name_en || kp.unit_name_cn || '')
+            const key = name || 'other'
+            let group = index.get(key)
+            if (!group) {
+                group = { key, name, items: [] }
+                index.set(key, group)
+                groups.push(group)
+            }
+            group.items.push(kp)
+        }
+        return groups
+    }, [knowledgePoints, i18n.language])
+
     const lockedLangForSubject = useMemo(() => {
         // Only lock on the question page, and only for the two language-subjects.
         if (!hasSelected) return null
@@ -267,12 +303,14 @@ function App() {
             const last = raw ? JSON.parse(raw) : null
             const g = last && last.gradeId != null ? String(last.gradeId) : ''
             const sub = last && last.subjectId != null ? String(last.subjectId) : ''
+            const book = last && last.curriculumId != null ? String(last.curriculumId) : ''
+            const kpIds = Array.isArray(last && last.knowledgePointIds) ? last.knowledgePointIds.map((id: any) => String(id)) : []
             const gi = Number(g)
             const si = Number(sub)
             const valid = Number.isInteger(gi) && gi > 0 && Number.isInteger(si) && si > 0
-            return { gradeId: g, subjectId: sub, valid }
+            return { gradeId: g, subjectId: sub, curriculumId: book, knowledgePointIds: kpIds, valid }
         } catch {
-            return { gradeId: '', subjectId: '', valid: false }
+            return { gradeId: '', subjectId: '', curriculumId: '', knowledgePointIds: [], valid: false }
         }
     }
 
@@ -333,7 +371,8 @@ function App() {
 
             setLoadingDiagnostic(true);
             setGenerationProgress({ stage: 'queued', percent: 2 });
-            const storageKey = `maxai-diag-progress:${parsedGradeId}:${parsedSubjectId}`
+            const kpKey = [...selectedKnowledgePointIds].map(Number).filter((id) => Number.isInteger(id)).sort((a, b) => a - b).join('.')
+            const storageKey = `maxai-diag-progress:${parsedGradeId}:${parsedSubjectId}:${curriculumId || 'grade'}:${kpKey || 'all'}`
             ;(async () => {
                 let progressId: string | null = null
                 let watch: ReturnType<typeof watchGenerationJob> | null = null
@@ -343,10 +382,13 @@ function App() {
                         lessonId: data.lessonId,
                         lesson: data.lesson,
                         questions,
+                        curriculum: data.curriculum || null,
                     })
                     setDiagnosticError(null)
                     try { sessionStorage.removeItem(storageKey) } catch { /* ignore */ }
                     if (questions.length) {
+                        const readyLine = i18n.getFixedT(voiceLang)('generation_voice_ready')
+                        notifyQuestionsReady(readyLine)
                         if (document.visibilityState === 'hidden') readyVoiceHeard.current = false
                         else {
                             sayGenerationVoice('generation_voice_ready')
@@ -388,6 +430,8 @@ function App() {
                         progressId = created.id
                         try { sessionStorage.setItem(storageKey, progressId) } catch { /* ignore */ }
                     }
+                    const bookId = Number(curriculumId)
+                    const pickedIds = selectedKnowledgePointIds.map(Number).filter((id) => Number.isInteger(id) && id > 0)
                     const payload = {
                         token,
                         numQuestions: 20,
@@ -395,6 +439,8 @@ function App() {
                         subject_id: parsedSubjectId,
                         lang: lockedLangForSubject || i18n.language,
                         progress_id: progressId,
+                        ...(Number.isInteger(bookId) && bookId > 0 ? { curriculum_id: bookId } : {}),
+                        ...(pickedIds.length ? { knowledge_point_ids: pickedIds } : {}),
                     }
                     feDiagLog('[fe][diagnostic] request /api/generate/diagnostic', {
                         hasSelected,
@@ -491,7 +537,7 @@ function App() {
                 }
             })();
         }
-    }, [token, hasSelected, diagnostic, loadingDiagnostic, gradeId, subjectId, diagnosticError, lockedLangForSubject, i18n.language, voiceLang])
+    }, [token, hasSelected, diagnostic, loadingDiagnostic, gradeId, subjectId, curriculumId, selectedKnowledgePointIds, diagnosticError, lockedLangForSubject, i18n.language, voiceLang])
 
     useEffect(() => {
         const onVisible = () => {
@@ -516,7 +562,7 @@ function App() {
     useEffect(() => {
         if (!diagnosticError) return
         setDiagnosticError(null)
-    }, [gradeId, subjectId])
+    }, [gradeId, subjectId, curriculumId])
 
     // Load grades for DB-driven dropdown
     useEffect(() => {
@@ -543,6 +589,8 @@ function App() {
         // This avoids wiping a restored subjectId during resume/continue navigation.
         if (!hasSelected && prevGradeIdRef.current && prevGradeIdRef.current !== gradeId) {
             setSubjectId('');
+            setCurriculumId('');
+            setSelectedKnowledgePointIds([]);
         }
         prevGradeIdRef.current = gradeId;
         (async () => {
@@ -554,6 +602,77 @@ function App() {
             }
         })();
     }, [gradeId, hasSelected])
+
+    useEffect(() => {
+        if (!gradeId || !subjectId || !selectedSubject) {
+            if (!subjectId) {
+                setCurricula([])
+                setCurriculaLoading(false)
+            }
+            return
+        }
+        if (!isMathSubject) {
+            setCurricula([])
+            setCurriculaLoading(false)
+            setCurriculumId('')
+            return
+        }
+        let cancelled = false
+        setCurricula([])
+        setCurriculaLoading(true)
+        ;(async () => {
+            try {
+                const r = await API.get('/api/meta/curricula', { params: { grade_id: gradeId, subject_id: subjectId } })
+                if (cancelled) return
+                const items = (r && r.data && r.data.curricula) || []
+                setCurricula(items)
+                setCurriculumId((prev) => {
+                    if (prev && prev !== 'grade' && items.some((item: any) => String(item.id) === prev)) return prev
+                    if (prev === 'grade') return 'grade'
+                    if (!items.length) return 'grade'
+                    return ''
+                })
+            } catch {
+                if (!cancelled) {
+                    setCurricula([])
+                    setCurriculumId('grade')
+                }
+            } finally {
+                if (!cancelled) setCurriculaLoading(false)
+            }
+        })()
+        return () => { cancelled = true }
+    }, [gradeId, subjectId, selectedSubject, isMathSubject])
+
+    useEffect(() => {
+        if (!isMathSubject || !gradeId || !subjectId || !curriculumId) {
+            setKnowledgePoints([])
+            setKnowledgePointsLoading(false)
+            return
+        }
+        let cancelled = false
+        setKnowledgePointsLoading(true)
+        ;(async () => {
+            try {
+                const r = await API.get('/api/meta/knowledge-points', {
+                    params: {
+                        grade_id: gradeId,
+                        subject_id: subjectId,
+                        curriculum_id: curriculumId === 'grade' ? 'grade' : curriculumId,
+                    },
+                })
+                if (cancelled) return
+                const items = (r && r.data && r.data.knowledge_points) || []
+                setKnowledgePoints(items)
+                setSelectedKnowledgePointIds((prev) => prev.filter((id) => items.some((kp: any) => String(kp.id) === id)))
+            } catch {
+                if (!cancelled) setKnowledgePoints([])
+            } finally {
+                if (!cancelled) setKnowledgePointsLoading(false)
+            }
+        })()
+        return () => { cancelled = true }
+    }, [isMathSubject, gradeId, subjectId, curriculumId])
 
     return (
         <div className="app-root">
@@ -579,7 +698,11 @@ function App() {
                         {/* 通知条放在 hero-card 顶部 */}
                         <Notification
                             show={notif.show}
-                            message={i18n.language === 'zh' ? '请选择年级和学科后再开始学习' : 'Please select both grade and subject before starting.'}
+                            message={textbookRequired && !curriculumId
+                                ? (i18n.language === 'zh' ? '请先选择年级、学科和教材' : 'Please select grade, subject, and textbook.')
+                                : missingKnowledgePoints
+                                    ? (i18n.language === 'zh' ? '请选择至少一个知识点' : 'Select at least one knowledge point.')
+                                    : (i18n.language === 'zh' ? '请选择年级和学科后再开始学习' : 'Please select both grade and subject before starting.')}
                             type={notif.type as 'danger' | 'success' | 'warning' | 'info'}
                             onClose={() => setNotif({ ...notif, show: false })}
                         />
@@ -658,7 +781,11 @@ function App() {
                                 </div>
                                 <div className="field">
                                     <label className="label">{t('subject')}</label>
-                                    <select className="input-large" value={subjectId} onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setSubjectId(e.target.value)}>
+                                    <select className="input-large" value={subjectId} disabled={!gradeId} onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
+                                        setSubjectId(e.target.value)
+                                        setCurriculumId('')
+                                        setSelectedKnowledgePointIds([])
+                                    }}>
                                         <option value="">{i18n.language === 'zh' ? '请选择学科' : 'Select Subject'}</option>
                                         {subjectOptions.map((s: any) => (
                                             <option key={s.subject_id} value={String(s.subject_id)}>
@@ -667,13 +794,97 @@ function App() {
                                         ))}
                                     </select>
                                 </div>
+                                {isMathSubject ? (
+                                    <div className="field">
+                                        <label className="label">{i18n.language === 'zh' ? '教材' : 'Textbook'}</label>
+                                        <select className="input-large" value={curriculumId} onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
+                                            setCurriculumId(e.target.value)
+                                            setSelectedKnowledgePointIds([])
+                                        }}>
+                                            <option value="">{i18n.language === 'zh' ? '请选择教材' : 'Select a textbook'}</option>
+                                            <option value="grade">{i18n.language === 'zh' ? '年级知识点' : 'Grade topics'}</option>
+                                            {curricula.map((book: any) => (
+                                                <option key={book.id} value={String(book.id)}>
+                                                    {i18n.language === 'zh' ? (book.name_zh || book.name_en) : (book.name_en || book.name_zh)}
+                                                    {book.lesson_count ? (i18n.language === 'zh' ? `（${book.lesson_count}课）` : ` (${book.lesson_count} lessons)`) : ''}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                ) : null}
+                                {isMathSubject && curriculumId ? (
+                                    <div className="field">
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                                            <label className="label" style={{ marginBottom: 0 }}>{i18n.language === 'zh' ? '知识点' : 'Knowledge points'}</label>
+                                            <div style={{ display: 'flex', gap: 6 }}>
+                                                <button type="button" className="btn" onClick={() => setSelectedKnowledgePointIds(knowledgePoints.map((kp: any) => String(kp.id)))}>
+                                                    {i18n.language === 'zh' ? '全选' : 'All'}
+                                                </button>
+                                                <button type="button" className="btn" onClick={() => setSelectedKnowledgePointIds([])}>
+                                                    {i18n.language === 'zh' ? '清空' : 'Clear'}
+                                                </button>
+                                            </div>
+                                        </div>
+                                        <div className="meta" style={{ margin: '6px 0' }}>
+                                            {knowledgePointsLoading
+                                                ? (i18n.language === 'zh' ? '正在读取知识点' : 'Loading knowledge points')
+                                                : (i18n.language === 'zh'
+                                                    ? `已选 ${selectedKnowledgePointIds.length} / ${knowledgePoints.length}`
+                                                    : `${selectedKnowledgePointIds.length} / ${knowledgePoints.length} selected`)}
+                                        </div>
+                                        <div style={{ maxHeight: 280, overflowY: 'auto', border: '1px solid #eee', borderRadius: 8, padding: '8px 10px' }}>
+                                            {knowledgePointGroups.map((group) => {
+                                                const groupIds = group.items.map((kp: any) => String(kp.id))
+                                                const allOn = groupIds.length > 0 && groupIds.every((id) => selectedKnowledgePointIds.includes(id))
+                                                return (
+                                                    <div key={group.key} style={{ marginBottom: 8 }}>
+                                                        <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontWeight: 650 }}>
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={allOn}
+                                                                onChange={() => {
+                                                                    setSelectedKnowledgePointIds((prev) => {
+                                                                        if (allOn) return prev.filter((id) => !groupIds.includes(id))
+                                                                        return [...new Set([...prev, ...groupIds])]
+                                                                    })
+                                                                }}
+                                                            />
+                                                            <span>{group.name}</span>
+                                                        </label>
+                                                        {group.items.map((kp: any) => {
+                                                            const id = String(kp.id)
+                                                            const label = i18n.language === 'zh'
+                                                                ? (kp.name_cn || kp.name_en)
+                                                                : (kp.name_en || kp.name_cn)
+                                                            return (
+                                                                <label key={id} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', margin: '4px 0 4px 22px' }}>
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        checked={selectedKnowledgePointIds.includes(id)}
+                                                                        onChange={() => {
+                                                                            setSelectedKnowledgePointIds((prev) => (
+                                                                                prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+                                                                            ))
+                                                                        }}
+                                                                    />
+                                                                    <span>{label}</span>
+                                                                </label>
+                                                            )
+                                                        })}
+                                                    </div>
+                                                )
+                                            })}
+                                        </div>
+                                    </div>
+                                ) : null}
                                 <div style={{ height: 12 }} />
                                 <button className="btn primary large" style={{ width: '100%', fontSize: 20 }} onClick={() => {
-                                    if (!gradeId || !subjectId) {
+                                    if (!gradeId || !subjectId || (textbookRequired && !curriculumId) || missingKnowledgePoints) {
                                         setNotif({ show: true, message: '', type: 'danger' });
                                         return;
                                     }
                                     readyVoiceHeard.current = false
+                                    requestQuestionNotification()
                                     sayGenerationVoice('generation_voice_start')
                                     ;(async () => {
                                         try {
@@ -682,7 +893,12 @@ function App() {
                                             // Even if persisting prefs fails, allow user to continue
                                         }
                                         try {
-                                            localStorage.setItem('last_selection', JSON.stringify({ gradeId, subjectId }))
+                                            localStorage.setItem('last_selection', JSON.stringify({
+                                                gradeId,
+                                                subjectId,
+                                                curriculumId: isMathSubject ? curriculumId : '',
+                                                knowledgePointIds: isMathSubject ? selectedKnowledgePointIds : [],
+                                            }))
                                         } catch { }
                                         setHasSelected(true)
                                     })();
@@ -816,6 +1032,20 @@ function App() {
                                     return (
                                         <>
                                             <h2 style={{ textAlign: 'center' }}>{title}</h2>
+                                            {diagnostic.curriculum ? (
+                                                <div className="meta" style={{ textAlign: 'center' }}>
+                                                    {(lang === 'zh' ? diagnostic.curriculum.name_zh : diagnostic.curriculum.name_en) || ''}
+                                                    {diagnostic.curriculum.lesson?.sort_order
+                                                        ? (lang === 'zh'
+                                                            ? ` · 第 ${diagnostic.curriculum.lesson.sort_order} / ${diagnostic.curriculum.lesson_count} 课`
+                                                            : ` · Lesson ${diagnostic.curriculum.lesson.sort_order} of ${diagnostic.curriculum.lesson_count}`)
+                                                        : diagnostic.curriculum.selected_count
+                                                            ? (lang === 'zh'
+                                                                ? ` · 已选 ${diagnostic.curriculum.selected_count} 个知识点`
+                                                                : ` · ${diagnostic.curriculum.selected_count} knowledge points`)
+                                                            : ''}
+                                                </div>
+                                            ) : null}
                                             <div className="meta" style={{ textAlign: 'center' }}>{explanation}</div>
                                         </>
                                     )
@@ -938,7 +1168,7 @@ function App() {
                                             })
                                             // FS-20261024-auth-session-ux: land on Results before clearing exam UI
                                             const resultAnswers = resp.data?.answers || []
-                                            navigate('/results', { state: { lesson, answers: resultAnswers, gradeId, subjectId } })
+                                            navigate('/results', { state: { lesson, answers: resultAnswers, gradeId, subjectId, curriculumId, knowledgePointIds: selectedKnowledgePointIds } })
                                             fetchHistory()
                                             queueMicrotask(() => setDiagnostic(null))
                                         } catch (e: any) {
@@ -960,6 +1190,7 @@ function App() {
                                     style={{ marginTop: 16 }}
                                     onClick={() => {
                                         readyVoiceHeard.current = false
+                                        requestQuestionNotification()
                                         sayGenerationVoice('generation_voice_start')
                                         try { sessionStorage.removeItem(`maxai-diag-progress:${gradeId}:${subjectId}`) } catch { /* ignore */ }
                                         setGenerationProgress(null)

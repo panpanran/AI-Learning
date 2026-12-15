@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import API from './api'
+import { requestQuestionNotification, speakText } from './speakText'
 import TtsSpeakButton from './TtsSpeakButton'
 import QuestionChart from './QuestionChart'
 import QuestionFigure from './QuestionFigure'
@@ -59,6 +60,8 @@ function Results() {
     const selectionFromState = {
         gradeId: state && state.gradeId != null ? String(state.gradeId) : '',
         subjectId: state && state.subjectId != null ? String(state.subjectId) : '',
+        curriculumId: state && state.curriculumId != null ? String(state.curriculumId) : '',
+        knowledgePointIds: Array.isArray(state && state.knowledgePointIds) ? state.knowledgePointIds.map((id: any) => String(id)) : [],
     }
 
     const selectionFromLast = (() => {
@@ -68,14 +71,20 @@ function Results() {
             return {
                 gradeId: last && last.gradeId != null ? String(last.gradeId) : '',
                 subjectId: last && last.subjectId != null ? String(last.subjectId) : '',
+                curriculumId: last && last.curriculumId != null ? String(last.curriculumId) : '',
+                knowledgePointIds: Array.isArray(last && last.knowledgePointIds) ? last.knowledgePointIds.map((id: any) => String(id)) : [],
             }
         } catch {
-            return { gradeId: '', subjectId: '' }
+            return { gradeId: '', subjectId: '', curriculumId: '', knowledgePointIds: [] }
         }
     })()
 
     const resumeGradeId = selectionFromState.gradeId || selectionFromLast.gradeId
     const resumeSubjectId = selectionFromState.subjectId || selectionFromLast.subjectId
+    const resumeCurriculumId = selectionFromState.curriculumId || selectionFromLast.curriculumId
+    const resumeKnowledgePointIds = selectionFromState.knowledgePointIds.length
+        ? selectionFromState.knowledgePointIds
+        : selectionFromLast.knowledgePointIds
 
     const [questionById, setQuestionById] = useState<Record<string, QuestionRow>>({})
     const [feedbackTarget, setFeedbackTarget] = useState<FeedbackTarget | null>(null)
@@ -375,11 +384,19 @@ function Results() {
                     <button
                         className="btn"
                         onClick={() => {
+                            const lang = i18n.language === 'zh' ? 'zh' : 'en'
+                            requestQuestionNotification()
+                            speakText(lang, t('generation_voice_start'))
                             if (resumeGradeId && resumeSubjectId) {
                                 navigate('/app', {
                                     state: {
                                         resume: true,
-                                        practice: { gradeId: resumeGradeId, subjectId: resumeSubjectId },
+                                        practice: {
+                                            gradeId: resumeGradeId,
+                                            subjectId: resumeSubjectId,
+                                            curriculumId: resumeCurriculumId,
+                                            knowledgePointIds: resumeKnowledgePointIds,
+                                        },
                                     }
                                 })
                                 return

@@ -25,3 +25,23 @@ export function speakText(lang: Lang, text: string) {
     utter.rate = 0.95
     synth.speak(utter)
 }
+
+export function requestQuestionNotification() {
+    if (typeof window === 'undefined' || typeof Notification === 'undefined') return
+    if (Notification.permission !== 'default') return
+    Notification.requestPermission().catch(() => { /* the browser may refuse */ })
+}
+
+export function notifyQuestionsReady(text: string) {
+    if (typeof window === 'undefined' || typeof Notification === 'undefined') return
+    if (Notification.permission !== 'granted') return
+    const clean = String(text || '').trim()
+    if (!clean) return
+    try {
+        const notice = new Notification(clean, { tag: 'maxai-questions-ready' })
+        notice.onclick = () => {
+            try { window.focus() } catch { /* ignore */ }
+            notice.close()
+        }
+    } catch { /* ignore */ }
+}
