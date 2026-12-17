@@ -26,4 +26,20 @@ describe('diagnostic generation survives a closed page', () => {
         const third = claimGenerationRun(created.id, 4);
         expect(third.job.result.questions).toEqual(questions);
     });
+
+    it('starts a new run when the previous one already failed', () => {
+        const created = createGenerationProgress({ userId: 4, kind: 'diagnostic' });
+        claimGenerationRun(created.id, 4);
+        updateGenerationProgress(created.id, 4, {
+            stage: 'failed',
+            percent: 100,
+            message: 'Question generation failed',
+            error: 'short set',
+        });
+        const again = claimGenerationRun(created.id, 4);
+        expect(again.alreadyRunning).toBe(false);
+        expect(again.job.stage).toBe('queued');
+        expect(again.job.error).toBeNull();
+        expect(again.job.result).toBeNull();
+    });
 });

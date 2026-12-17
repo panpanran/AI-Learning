@@ -52,7 +52,18 @@ function claimGenerationRun(id, userId) {
     if (!id) return null;
     const job = jobs.get(String(id));
     if (!job || job.userId !== Number(userId)) return null;
-    if (job.running || job.result || job.stage === 'failed' || job.stage === 'completed') {
+    if (job.stage === 'failed') {
+        job.stage = 'queued';
+        job.percent = 2;
+        job.message = 'Queued';
+        job.error = null;
+        job.result = null;
+        job.running = true;
+        job.model = null;
+        job.updatedAt = Date.now();
+        return { alreadyRunning: false, job: publicJob(job) };
+    }
+    if (job.running || job.result || job.stage === 'completed') {
         return { alreadyRunning: true, job: publicJob(job) };
     }
     job.running = true;

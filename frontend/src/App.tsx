@@ -49,6 +49,11 @@ function isGridInQuestion(q: any, lang: string = 'en'): boolean {
     return false
 }
 
+function diagnosticProgressStorageKey(gradeId: string, subjectId: string, curriculumId: string, kpIds: string[]) {
+    const kpKey = [...kpIds].map(Number).filter((id) => Number.isInteger(id)).sort((a, b) => a - b).join('.')
+    return `maxai-diag-progress:${Number(gradeId)}:${Number(subjectId)}:${curriculumId || 'grade'}:${kpKey || 'all'}`
+}
+
 function normalizeDiagnosticQuestions(questions: any[], lang: string = 'en'): any[] {
     if (!Array.isArray(questions)) return []
     return questions.map((q) => {
@@ -371,8 +376,7 @@ function App() {
 
             setLoadingDiagnostic(true);
             setGenerationProgress({ stage: 'queued', percent: 2 });
-            const kpKey = [...selectedKnowledgePointIds].map(Number).filter((id) => Number.isInteger(id)).sort((a, b) => a - b).join('.')
-            const storageKey = `maxai-diag-progress:${parsedGradeId}:${parsedSubjectId}:${curriculumId || 'grade'}:${kpKey || 'all'}`
+            const storageKey = diagnosticProgressStorageKey(String(parsedGradeId), String(parsedSubjectId), curriculumId, selectedKnowledgePointIds)
             ;(async () => {
                 let progressId: string | null = null
                 let watch: ReturnType<typeof watchGenerationJob> | null = null
@@ -413,11 +417,16 @@ function App() {
                     if (progressId) {
                         try {
                             const existing = await fetchGenerationProgress(token, progressId)
-                            setGenerationProgress(existing)
-                            if (await takeJob(existing)) return
-                            if (existing.stage && existing.stage !== 'queued') {
-                                watch = watchGenerationJob(token, progressId, setGenerationProgress)
-                                if (await takeJob(await watch.done)) return
+                            if (existing.stage === 'failed') {
+                                try { sessionStorage.removeItem(storageKey) } catch { /* ignore */ }
+                                progressId = null
+                            } else {
+                                setGenerationProgress(existing)
+                                if (await takeJob(existing)) return
+                                if (existing.stage && existing.stage !== 'queued') {
+                                    watch = watchGenerationJob(token, progressId, setGenerationProgress)
+                                    if (await takeJob(await watch.done)) return
+                                }
                             }
                         } catch {
                             try { sessionStorage.removeItem(storageKey) } catch { /* ignore */ }
@@ -1218,7 +1227,9 @@ function App() {
                                         readyVoiceHeard.current = false
                                         requestQuestionNotification()
                                         sayGenerationVoice('generation_voice_start')
-                                        try { sessionStorage.removeItem(`maxai-diag-progress:${gradeId}:${subjectId}`) } catch { /* ignore */ }
+                                        try {
+                                            sessionStorage.removeItem(diagnosticProgressStorageKey(gradeId, subjectId, curriculumId, selectedKnowledgePointIds))
+                                        } catch { /* ignore */ }
                                         setGenerationProgress(null)
                                         setDiagnosticError(null)
                                     }}

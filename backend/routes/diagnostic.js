@@ -21,11 +21,13 @@ const { runBankFirstThenAgents } = require('../lib/diagnosticBankFirst');
 const { parseKnowledgePointIds } = require('../lib/curriculumPlan');
 const { continuationTypePlan } = require('../lib/questionTopUp');
 const { dropMentalStrategyQuestions } = require('../lib/stemPolicy');
+const { fillClosedRoundingGaps } = require('../lib/closedRounding');
 const {
     buildQuestionTypePlan,
     countGridIn,
     classifyQuestionShape,
     orderByTypePlan,
+    pickWithTypeQuota,
 } = require('../lib/questionTypePlan');
 
 function kpByIdMap(kpList) {
@@ -1250,7 +1252,55 @@ function registerDiagnosticRoutes({ app, deps }) {
                 }
 
                 questionsOut = dropMentalStrategyQuestions(questionsOut);
-                questionsOut = orderByTypePlan(questionsOut.slice(0, numQuestions), questionTypesPlan);
+                const gridHave = countGridIn(questionsOut);
+                const mcqHave = questionsOut.length - gridHave;
+                const closed = fillClosedRoundingGaps({
+                    knowledgePoints: knowledgePointsForPrompt,
+                    gridGap: gridNeeded - gridHave,
+                    mcqGap: (numQuestions - gridNeeded) - mcqHave,
+                });
+                for (const q of closed) {
+                    let insertedId = null;
+                    try {
+                        const ins = await pool.query(
+                            `INSERT INTO questions(content_cn, content_en, options, content_options_hash, metadata, answer_cn, answer_en, explanation_cn, explanation_en, knowledge_point_id, grade_id, subject_id, question_type)
+                             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+                             ON CONFLICT (content_options_hash) DO UPDATE
+                             SET question_type = EXCLUDED.question_type
+                             WHERE questions.retired_at IS NULL
+                             RETURNING id`,
+                            [
+                                q.content_cn,
+                                q.content_en,
+                                q.options == null ? null : JSON.stringify(q.options),
+                                q.content_options_hash,
+                                q.metadata ? JSON.stringify(q.metadata) : null,
+                                q.answer_cn,
+                                q.answer_en,
+                                q.explanation_cn,
+                                q.explanation_en,
+                                q.knowledge_point_id || null,
+                                useGradeId,
+                                useSubjectId,
+                                q.type,
+                            ]
+                        );
+                        insertedId = ins.rows[0] ? Number(ins.rows[0].id) : null;
+                    } catch { /* a duplicate hash still has a row */ }
+                    if (!Number.isInteger(insertedId) && q.content_options_hash) {
+                        try {
+                            const sel = await pool.query(
+                                'SELECT id FROM questions WHERE content_options_hash=$1 AND retired_at IS NULL LIMIT 1',
+                                [q.content_options_hash]
+                            );
+                            insertedId = sel.rows[0] ? Number(sel.rows[0].id) : null;
+                        } catch { insertedId = null; }
+                    }
+                    if (!Number.isInteger(insertedId)) continue;
+                    questionsOut.push({ ...q, id: insertedId });
+                }
+                questionsOut = pickWithTypeQuota(questionsOut, numQuestions, gridNeeded);
+                questionsOut = orderByTypePlan(questionsOut, questionTypesPlan);
 
                 if (!packReady(questionsOut)) {
                     return sendError(500, {
