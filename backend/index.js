@@ -1990,7 +1990,9 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
             metadata: row.metadata != null ? row.metadata : null,
         };
         const { isMentalStrategyQuestion } = require('./lib/stemPolicy');
+        const { questionHasOpenRange } = require('./lib/questionIntegrity');
         if (isMentalStrategyQuestion(mapped)) return null;
+        if (questionHasOpenRange(mapped)) return null;
         return mapped;
     };
 
@@ -2048,7 +2050,7 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
             // Try to get at least one per preferred KP, but allow a few attempts per KP.
             for (const kp of preferredKnowledgePointIds) {
                 if (selected.length >= overfetch) break;
-                selected.push(...await fetchUnusedQuestions({ kpId: Number(kp), limit: 3 }));
+                selected.push(...await fetchUnusedQuestions({ kpId: Number(kp), limit: 12 }));
             }
         } else {
             selected.push(...await fetchUnusedQuestions({ kpId: null, limit: overfetch }));

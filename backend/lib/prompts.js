@@ -10,7 +10,7 @@ Quality rules (do internally, do NOT output your work):
 - Ensure distractor options are wrong but plausible.
 - Do NOT include step-by-step working; only include a one-sentence explanation.
 - NEVER ask which mental strategy or shortcut to use. The stem must ask for a number (for example "What is 29 + 31?"), not "What is the mental strategy to add 29 + 31?". Rounding to the nearest ten, hundred, or thousand is allowed. Name the place and ask for that rounded number. Do not set metadata.context to mental strategy.
-- A fill-in must have one exact answer. Do not ask for any number in a range.
+- A fill-in must have one exact answer. Give the number and ask for the rounded result, such as "Round 732 to the nearest ten." Do not ask the student to invent any number that rounds to a target. Do not ask for any number in a range.
 - Do not put two options that are the same value, including equivalent fractions such as 2/5 and 4/10.
 - Do not ask for two results in one question (an estimate and an exact value, or a quotient and a remainder).
 
@@ -31,7 +31,7 @@ If the question is about a specific bar chart, pie chart, or line graph with dat
 - 干扰项必须错误但合理。
 - 解析只写一句话，不要写详细步骤。
 - 禁止心算策略、口算技巧题。必须问一个数字结果（例如“29+31等于多少？”），不要问“用什么心算方法快速计算 29+31”。四舍五入到最近的十、百或千是可以出的，题目里要写明是哪一位，答案是四舍五入后的数。不要把 metadata.context 写成 mental strategy。
-- 填空题只能有一个确定答案，不要问“任意一个大于 A 小于 B 的数”。
+- 填空题只能有一个确定答案。要先给出数字，再问四舍五入后的结果，例如“732 四舍五入到最近的十是多少？”。不要让学生自己找一个能四舍五入到某个数的数，也不要问“任意一个大于 A 小于 B 的数”。
 - 不要放两个数值相同的选项，包括 2/5 和 4/10 这种相等分数。
 - 不要在同一题里问两个结果（又估算又要准确值，或既问商又问余数）。
 

@@ -118,14 +118,32 @@ describe('question integrity', () => {
         }, { mode: 'feedback' });
         expect(fractions.blocking.map((b) => b.code)).toContain('equivalent_options');
 
-        const range = assessAndRepair({
+        const between = assessAndRepair({
             content_en: 'Enter a number greater than 5,678 but less than 5,700.',
             content_cn: '哪个数比 5,678 大，但比 5,700 小？',
             answer_en: '5690',
             answer_cn: '5690',
             metadata: { nums: [5678, 5700], type: 'other' },
         }, { mode: 'feedback' });
+        expect(between.blocking.map((b) => b.code)).toContain('open_range');
+
+        const range = assessAndRepair({
+            content_en: 'Find a three-digit number that rounds to 730 when rounded to the nearest ten. Write one such number.',
+            content_cn: '找一个三位数，四舍五入到最近的十是 730。写出一个这样的数。',
+            answer_en: '732',
+            answer_cn: '732',
+            metadata: { nums: [730], type: 'other' },
+        }, { mode: 'generate' });
         expect(range.blocking.map((b) => b.code)).toContain('open_range');
+
+        const rounded = assessAndRepair({
+            content_en: 'Round 732 to the nearest ten.',
+            content_cn: '732 四舍五入到最近的十是多少？',
+            answer_en: '730',
+            answer_cn: '730',
+            metadata: { nums: [732], type: 'other' },
+        }, { mode: 'generate' });
+        expect(rounded.blocking.map((b) => b.code)).not.toContain('open_range');
     });
 
     it('switches 499 + 302 to the only strategy that equals 801', () => {

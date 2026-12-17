@@ -639,6 +639,21 @@ function registerDiagnosticRoutes({ app, deps }) {
                 });
             };
 
+            const selectedKpIds = knowledgePointsForPrompt
+                .map((kp) => Number(kp && kp.id))
+                .filter((id) => Number.isInteger(id));
+            const practicedFocusIds = (focusKnowledgePoints || [])
+                .map(Number)
+                .filter((id) => selectedKpIds.includes(id));
+            // Selected lessons include ones the student has never practiced.
+            // Those still have unused bank questions and must be searched first.
+            const bankKnowledgePointIds = userSelectedKnowledgePoints
+                ? [
+                    ...selectedKpIds.filter((id) => !practicedFocusIds.includes(id)),
+                    ...practicedFocusIds,
+                ]
+                : (practicedFocusIds.length ? practicedFocusIds : null);
+
             // FS-20261122: Neon unused (focus/weak KPs) before agents AI.
             // FS-20261024: agents gen when flag on (shortfall or empty bank).
             if (isAgentsDiagnosticRunEnabled()) {
@@ -656,7 +671,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                                 gradeId: useGradeId,
                                 subjectId: useSubjectId,
                                 knowledgePointId: null,
-                                preferredKnowledgePointIds: focusKnowledgePoints.length ? focusKnowledgePoints : null,
+                                preferredKnowledgePointIds: bankKnowledgePointIds,
                                 avoidMetadataKnowledgePointId: null,
                                 skipGptGeneration: true,
                                 promptCtx: {
@@ -877,7 +892,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                 gradeId: useGradeId,
                 subjectId: useSubjectId,
                 knowledgePointId: null,
-                preferredKnowledgePointIds: (focusKnowledgePoints && focusKnowledgePoints.length) ? focusKnowledgePoints : null,
+                preferredKnowledgePointIds: bankKnowledgePointIds,
                 avoidMetadataKnowledgePointId: null,
                 promptCtx: {
                     useLang,
@@ -1000,7 +1015,7 @@ function registerDiagnosticRoutes({ app, deps }) {
                             gradeId: useGradeId,
                             subjectId: useSubjectId,
                             knowledgePointId: null,
-                            preferredKnowledgePointIds: (focusKnowledgePoints && focusKnowledgePoints.length) ? focusKnowledgePoints : null,
+                            preferredKnowledgePointIds: bankKnowledgePointIds,
                             avoidMetadataKnowledgePointId: null,
                             dedupeCfgOverride: {
                                 enabled: true,

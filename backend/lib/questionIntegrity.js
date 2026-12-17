@@ -380,7 +380,14 @@ function isOpenRange(q, stem) {
     if (hasChoices(q)) return false;
     const range = /greater than|less than|between|比\s*[\d,]+\s*大|比\s*[\d,]+\s*小/i.test(stem);
     const unique = /largest|smallest|greatest|least|最大|最小/i.test(stem);
-    return range && !unique;
+    if (range && !unique) return true;
+    return /find (?:a|any)\b[^.\n]{0,48}\bnumber that rounds|write one such|one such number|any number that rounds|写出一个|任意一个|一个这样的数/i.test(stem);
+}
+
+function questionHasOpenRange(q) {
+    if (!q || typeof q !== 'object') return false;
+    const stem = [q.content_en, q.content_cn, q.content].filter((part) => part != null).join('\n');
+    return isOpenRange(q, stem);
 }
 
 function isDualAsk(stem) {
@@ -507,6 +514,7 @@ module.exports = {
     contentOptionsHash,
     integrityReason,
     looseNumber,
+    questionHasOpenRange,
     sameNumber,
     strategyValue,
 };
