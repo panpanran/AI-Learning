@@ -18,12 +18,18 @@ describe('mental strategy stems', () => {
         expect(kept[0].content_cn).toMatch(/29\+31/);
     });
 
-    it('rejects estimate and rounding stems and keeps comparison and rotation', () => {
+    it('keeps rounding to the nearest ten or hundred and still rejects a bare estimate', () => {
         expect(isEstimateOrRoundingQuestion({
             content_en: 'Estimate the sum of 498 and 305 by rounding each number to the nearest hundred.',
-        })).toBe(true);
+        })).toBe(false);
+        expect(isMentalStrategyQuestion({
+            content_en: 'Round 615 to the nearest hundred.',
+        })).toBe(false);
         expect(isEstimateOrRoundingQuestion({
             content_cn: '把 498 和 305 四舍五入到百位再估算。',
+        })).toBe(false);
+        expect(isEstimateOrRoundingQuestion({
+            content_en: 'Estimate 29 + 31.',
         })).toBe(true);
         expect(isEstimateOrRoundingQuestion({
             content_en: 'What is 498 + 305?',

@@ -176,16 +176,25 @@ describe('question integrity', () => {
         expect(report.repairs).not.toContain('strategy_answer');
     });
 
-    it('drops a new estimate instead of saving it', () => {
-        const report = assessAndRepair({
+    it('keeps rounding to the nearest ten and still drops a bare estimate', () => {
+        const rounded = assessAndRepair({
             content_en: 'Estimate the product of 298 and 43 by rounding to the nearest ten.',
-            content_cn: '估算 298 × 43。',
+            content_cn: '把 298 和 43 四舍五入到最近的十，再求积。',
             answer_en: '12000',
             answer_cn: '12000',
             options: { en: ['12000', '13000', '11000', '14000'], zh: ['12000', '13000', '11000', '14000'] },
             metadata: { nums: [298, 43], type: 'multiplication' },
         }, { mode: 'generate' });
-        expect(report.blocking.map((b) => b.code)).toContain('forbidden_estimate');
+        expect(rounded.blocking.map((b) => b.code)).not.toContain('forbidden_estimate');
+        const bare = assessAndRepair({
+            content_en: 'Estimate 29 + 31.',
+            content_cn: '估算 29 + 31。',
+            answer_en: '60',
+            answer_cn: '60',
+            options: { en: ['60', '50', '70', '40'], zh: ['60', '50', '70', '40'] },
+            metadata: { nums: [29, 31], type: 'addition' },
+        }, { mode: 'generate' });
+        expect(bare.blocking.map((b) => b.code)).toContain('forbidden_estimate');
     });
 
     it('keeps an ordinary exact sum', () => {

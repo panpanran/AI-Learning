@@ -199,6 +199,10 @@ function isEstimateStem(stem) {
     return /estimat|\brounding\b|四舍五入|估算/i.test(stem);
 }
 
+function isPlaceRoundingStem(stem) {
+    return /\bnearest\s+(?:ten|hundred|thousand)\b|round(?:ing|ed|s)?\s+.{0,80}\bnearest\b|四舍五入|最近的[十百千]|到[十百千]位/i.test(String(stem || ''));
+}
+
 function statedPlace(stem) {
     const ten = /nearest ten|最近的十|到十位|nearest 10/i.test(stem);
     const hundred = /nearest hundred|最近的百|到百位|nearest 100/i.test(stem);
@@ -458,7 +462,7 @@ function assessAndRepair(question, { mode = 'feedback' } = {}) {
     if (isDualAsk(stem)) {
         blocking.push({ code: 'dual_ask', detail: 'The question asks for two different results but stores one answer.' });
     }
-    if (mode === 'generate' && isEstimateStem(stem)) {
+    if (mode === 'generate' && isEstimateStem(stem) && !isPlaceRoundingStem(stem)) {
         blocking.push({ code: 'forbidden_estimate', detail: 'New questions ask for an exact result, not an estimate.' });
     }
     if (mode === 'generate' && isStrategyStem(stem)) {
