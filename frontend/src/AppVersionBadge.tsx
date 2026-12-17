@@ -1,6 +1,6 @@
 /**
  * Build-time version badge (top-left).
- * Injected by Vite at `npm run build` / `npm run dev` start.
+ * Fallback when the build stamp is missing. The live badge is the New York build time.
  */
 import { useEffect } from 'react'
 
