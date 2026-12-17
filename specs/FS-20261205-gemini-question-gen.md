@@ -32,8 +32,8 @@
 
 ## 3. Acceptance criteria (testable)
 
-1. **AC-1** — Given `GEMINI_API_KEY` is set, when question generation starts, then the first request uses `gemini-3.8-flash`.
-2. **AC-2** — Given the current model returns 429, 404, or 503, when generation continues, then the next model in the chain is used: `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3-flash-preview`.
+1. **AC-1** — Given `GEMINI_API_KEY` is set, when question generation starts, then the first request uses `gemini-3.5-flash-lite`. `gemini-3.8-flash` and `gemini-3.6-flash` are not called.
+2. **AC-2** — Given the current model returns 429, 404, or 503, when generation continues, then the next model in the chain is used: `gemini-3.1-flash-lite`, then `gemini-3-flash-preview`.
 3. **AC-3** — Given Gemini returns 401 or 403, when generation handles that response, then it stops and does not try a weaker model.
 4. **AC-4** — Given `GEMINI_API_KEY` is unset, when generation runs, then it still calls the OpenAI completion.
 5. **AC-5** — Given a model attempt starts, when the progress job is polled, then `model` is that model id and the progress page shows it in English and Chinese.
@@ -77,7 +77,7 @@ Add a Gemini JSON client with the model chain. Call it from the shared question-
 ### Error / result shape
 
 - Quota, missing model, temporary outage, and a model that does not answer within 60 seconds try the next model. The 60 second limit is a race, so a fetch that ignores abort still moves on.
-- Question generation asks `gemini-3.8-flash` for thinking level `LOW` and the later Gemini 3 models for `MINIMAL`. These models have no fully off switch. A 400 that rejects the thinking level tries the next model.
+- Question generation starts on `gemini-3.5-flash-lite` with thinking level `MINIMAL`. `gemini-3.8-flash` and `gemini-3.6-flash` are not in the chain. These models have no fully off switch. A 400 that rejects the thinking level tries the next model.
 - When the student starts a diagnostic, the page speaks “生成题目中，请闭眼休息” in Chinese, or “Generating questions. Please close your eyes and rest.” when the chosen language or subject is English. When questions are ready, it speaks “题目已生成，请开始答题” or “Questions are ready. Please start answering.” Waking the screen plays the line that matches the current state: still generating, or questions ready and not yet heard.
 - Each Gemini reply logs one line: model, finish reason, character count, part count, thought-part count, and prompt/output/thought tokens. An unreadable question JSON also logs the first 500 and last 200 characters.
 - A reply that is JSON except for a missing colon after a key, or a trailing comma, is repaired and kept. A reply that is still not JSON tries the next model.
@@ -119,7 +119,7 @@ Add a Gemini JSON client with the model chain. Call it from the shared question-
 
 ## 10. As-built (fill after code)
 
-**What shipped:** Express question generation uses the Gemini chain when `GEMINI_API_KEY` is set. The progress job keeps `model`, and the progress page shows it. Each model waits 60 seconds. `gemini-3.8-flash` is asked for thinking level `LOW`; later Gemini 3 models are asked for `MINIMAL`. Starting a diagnostic speaks the rest line in the selected language; ready questions speak the start-answering line, including after the screen wakes.
+**What shipped:** Express question generation uses the Gemini chain when `GEMINI_API_KEY` is set. The first model is `gemini-3.5-flash-lite`. The progress job keeps `model`, and the progress page shows it. Each model waits 60 seconds. Gemini 3 models in the chain are asked for thinking level `MINIMAL`. Starting a diagnostic speaks the rest line in the selected language; ready questions speak the start-answering line, including after the screen wakes.
 **How to run / verify:** `cd backend; npx vitest run test/geminiGenerate.test.js` — 11 passed, logs showed `thinking=LOW` then `thinking=MINIMAL`. `cd frontend; npm run build` succeeded on 2026-12-06.
 **Known limits / deltas vs plan:** Gemini 3.8 cannot turn thinking fully off. A tablet may still block speech until the student has tapped the page once. Python agents and the legacy diagnostic route still call OpenAI.
 

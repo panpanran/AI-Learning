@@ -3,10 +3,8 @@
 /** Gemini 3 Flash output ceiling. Question generation uses this instead of a 5000 cap. */
 const QUESTION_MAX_OUTPUT_TOKENS = 65536;
 
-/** Free-tier quality order: best Flash first, then smaller Flash-Lite models. */
+/** Question generation starts on Flash-Lite. 3.8 and 3.6 are not used. */
 const GEMINI_MODEL_CHAIN = [
-    'gemini-3.8-flash',
-    'gemini-3.6-flash',
     'gemini-3.5-flash-lite',
     'gemini-3.1-flash-lite',
     'gemini-3-flash-preview',
@@ -164,7 +162,7 @@ function logGeminiResponse(model, text, summary) {
 
 function thinkingLevelForModel(model) {
     const id = String(model || '');
-    // 3.8 Flash cannot use MINIMAL; LOW is its fastest setting. 3.6 can turn thinking nearly off.
+    // 3.8 is not in the generation chain. If a caller still names it, LOW is the fastest level it accepts.
     if (id === 'gemini-3.8-flash') return 'LOW';
     if (id.startsWith('gemini-3')) return 'MINIMAL';
     return null;

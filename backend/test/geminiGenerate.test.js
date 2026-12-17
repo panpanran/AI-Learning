@@ -40,18 +40,20 @@ describe('Gemini question generation fallback', () => {
             models: GEMINI_MODEL_CHAIN.slice(0, 2),
         });
 
-        expect(GEMINI_MODEL_CHAIN.slice(0, 2)).toEqual(['gemini-3.8-flash', 'gemini-3.6-flash']);
-        expect(seen).toEqual(['gemini-3.8-flash', 'gemini-3.6-flash']);
-        expect(result.model).toBe('gemini-3.6-flash');
+        expect(GEMINI_MODEL_CHAIN.slice(0, 2)).toEqual(['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']);
+        expect(GEMINI_MODEL_CHAIN).not.toContain('gemini-3.8-flash');
+        expect(GEMINI_MODEL_CHAIN).not.toContain('gemini-3.6-flash');
+        expect(seen).toEqual(['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']);
+        expect(result.model).toBe('gemini-3.1-flash-lite');
         expect(result.text).toContain('questions');
-        expect(calls[0]).toContain('gemini-3.8-flash');
-        expect(calls[1]).toContain('gemini-3.6-flash');
+        expect(calls[0]).toContain('gemini-3.5-flash-lite');
+        expect(calls[1]).toContain('gemini-3.1-flash-lite');
     });
 
     it('switches to the next model when the first one does not answer in time', async () => {
         const seen = [];
         const fetchImpl = (url, options) => {
-            if (String(url).includes('gemini-3.8-flash')) {
+            if (String(url).includes('gemini-3.5-flash-lite')) {
                 return new Promise((resolve, reject) => {
                     const timer = setTimeout(() => resolve({
                         ok: true,
@@ -84,14 +86,14 @@ describe('Gemini question generation fallback', () => {
             timeoutMs: 40,
         });
 
-        expect(seen).toEqual(['gemini-3.8-flash', 'gemini-3.6-flash']);
-        expect(result.model).toBe('gemini-3.6-flash');
+        expect(seen).toEqual(['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']);
+        expect(result.model).toBe('gemini-3.1-flash-lite');
     });
 
     it('switches to the next model when fetch never settles and ignores abort', async () => {
         const seen = [];
         const fetchImpl = (url) => {
-            if (String(url).includes('gemini-3.8-flash')) return new Promise(() => {});
+            if (String(url).includes('gemini-3.5-flash-lite')) return new Promise(() => {});
             return Promise.resolve({
                 ok: true,
                 status: 200,
@@ -110,8 +112,8 @@ describe('Gemini question generation fallback', () => {
             timeoutMs: 30,
         });
 
-        expect(seen).toEqual(['gemini-3.8-flash', 'gemini-3.6-flash']);
-        expect(result.model).toBe('gemini-3.6-flash');
+        expect(seen).toEqual(['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']);
+        expect(result.model).toBe('gemini-3.1-flash-lite');
     });
 
     it('records why the model stopped and whether a part was only reasoning', async () => {
@@ -137,7 +139,7 @@ describe('Gemini question generation fallback', () => {
             messages: [{ role: 'user', content: 'make questions' }],
             maxOutputTokens: 5000,
             fetchImpl,
-            models: ['gemini-3.6-flash'],
+            models: ['gemini-3.5-flash-lite'],
         });
 
         expect(result.finishReason).toBe('MAX_TOKENS');
