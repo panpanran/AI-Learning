@@ -3,6 +3,7 @@
 const {
     ensureQuestionFigure,
     parseFigure,
+    questionMissingRequiredVisual,
 } = require('../lib/questionFigure');
 const {
     ensureFigureCoverageInPlan,
@@ -85,6 +86,54 @@ describe('questionFigure', () => {
         const q = { metadata: { type: 'addition', nums: [240, 160] } };
         ensureQuestionFigure(q, { kpRow: { name_cn: '1000以内的减法', name_en: 'Subtraction within 1000' } });
         expect(q.metadata.figure).toBeUndefined();
+    });
+
+    it('draws two shapes when the stem asks the student to look and gives no sizes', () => {
+        const q = {
+            content_en: 'Looking at two shapes, which one covers more space?',
+            content_cn: '观察两个形状，哪一个覆盖的空间更大？',
+            answer_en: 'Shape A',
+            answer_cn: '形状 A',
+            options: { en: ['Shape A', 'Shape B', 'They are the same size', 'Cannot determine'] },
+            metadata: { form: 'plain', nums: [], type: 'geometry', context: 'visual comparison' },
+        };
+        ensureQuestionFigure(q, { kpRow: { name_en: '2.12 What Do We Need to Know?' } });
+        expect(q.metadata.figure.kind).toBe('shape_pair');
+        expect(q.metadata.figure.a.width * q.metadata.figure.a.height)
+            .toBeGreaterThan(q.metadata.figure.b.width * q.metadata.figure.b.height);
+        expect(questionMissingRequiredVisual(q)).toBe(false);
+    });
+
+    it('makes Shape B larger when that is the keyed answer', () => {
+        const q = {
+            content_en: 'Look at two shapes, which one covers more space?',
+            answer_en: 'Shape B',
+            metadata: { type: 'geometry' },
+        };
+        ensureQuestionFigure(q);
+        expect(q.metadata.figure.b.width * q.metadata.figure.b.height)
+            .toBeGreaterThan(q.metadata.figure.a.width * q.metadata.figure.a.height);
+    });
+
+    it('does not invent a picture when the stem already states the square counts', () => {
+        const q = {
+            content_en: 'Shape A is made of 14 unit squares, and Shape B is made of 18 unit squares. Which shape covers more space?',
+            answer_en: 'Shape B',
+            metadata: { type: 'geometry' },
+        };
+        ensureQuestionFigure(q);
+        expect(q.metadata.figure).toBeUndefined();
+    });
+
+    it('flags a look-at-shapes question that still has no figure', () => {
+        const q = {
+            content_en: 'Looking at two shapes, which one covers more space?',
+            answer_en: 'Cannot determine',
+            options: { en: ['Shape A', 'Shape B', 'They are the same size', 'Cannot determine'] },
+            metadata: { type: 'geometry' },
+        };
+        ensureQuestionFigure(q);
+        expect(questionMissingRequiredVisual(q)).toBe(true);
     });
 });
 

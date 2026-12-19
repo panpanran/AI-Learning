@@ -13,7 +13,7 @@ const {
     ensureVerticalAndAreaInPlan,
     shouldForceFigureCoverage,
 } = require('../lib/knowledgePointPlanner');
-const { ensureQuestionFigure } = require('../lib/questionFigure');
+const { ensureQuestionFigure, questionMissingRequiredVisual } = require('../lib/questionFigure');
 const { isAgentsDiagnosticRunEnabled, runAgentsDiagnosticRun } = require('../lib/agentClient');
 const { completeQuestionGeneration, geminiApiKey } = require('../lib/geminiGenerate');
 const { claimGenerationRun } = require('../lib/generationProgress');
@@ -45,7 +45,7 @@ function stampFiguresOnQuestions(questions, kpList) {
         if (!q || typeof q !== 'object') return q;
         const kpId = q.knowledge_point_id != null ? Number(q.knowledge_point_id) : null;
         return ensureQuestionFigure(q, { kpRow: Number.isInteger(kpId) ? byId.get(kpId) : null });
-    });
+    }).filter((q) => q && !questionMissingRequiredVisual(q));
 }
 
 /**

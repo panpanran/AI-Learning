@@ -21,6 +21,7 @@ NEVER use photo URLs or external images. For app-drawn figures, put structured J
 - Subtraction within 1000 (KP name 1000以内的减法): subtraction only. Both numbers are whole numbers from 0 through 1000 and the first is greater than or equal to the second. REQUIRE metadata.type "subtraction" and metadata.figure = {"kind":"vertical_arith","op":"sub","top":"842","bottom":"175"}. Do not write an addition column.
 - Perimeter & area KP: prefer ask=area with {"kind":"rectangle"|"square"|"triangle","length"|"base":n,"width"|"height":n,"unit":"cm","ask":"area"}; put dimensions on the figure; do NOT generate volume/surface-area items for this KP. Circle figures may label radius/diameter only (no π area).
 - Optional for other measurement items: rectangle/triangle/circle figures with labeled dims.
+- If the stem says to look at two shapes, figures, or rugs and asks which one covers more space, REQUIRE metadata.figure = {"kind":"shape_pair","a":{"width":8,"height":5},"b":{"width":4,"height":3}}. Do not put measurement labels on that pair. The larger shape must match the correct answer. Do not ask the student to look at shapes that are not drawn. If the stem already states the square counts, a figure is optional.
 
 If the question is about a specific bar chart, pie chart, or line graph with data (not a definition of chart types), do NOT use photos. Put the series in metadata.chart so the frontend can draw it. Do not say "look at the chart" unless metadata.chart is present.`,
     system_zh: `你是出题与诊断的教师，输出必须为严格的 JSON。尽量简短并可解析。
@@ -41,6 +42,7 @@ If the question is about a specific bar chart, pie chart, or line graph with dat
 - 三位数加减（竖式）等：必须有 metadata.figure={"kind":"vertical_arith","op":"add"|"sub","top":"...","bottom":"..."}，与 nums 一致，答案为精确计算结果。减法题的 op 必须是 "sub"，竖式用减号，不要只出加法。
 - 1000以内的减法：只出减法。两个数都是 0 到 1000 的整数，被减数不小于减数。metadata.type 必须是 "subtraction"，并且必须有 metadata.figure={"kind":"vertical_arith","op":"sub","top":"842","bottom":"175"}。不要画成加法竖式。
 - 周长与面积：优先面积题，用 rectangle/square/triangle 并在图上标长宽或底高；不要出体积/表面积。圆可标半径/直径，不出圆面积 π。
+- 如果题干让学生观察两个形状、图形或地毯，并问哪一个覆盖的空间更大，必须有 metadata.figure={"kind":"shape_pair","a":{"width":8,"height":5},"b":{"width":4,"height":3}}。这对图形不要标尺寸。更大的那个必须和正确答案一致。不要让学生去看没有画出来的形状。如果题干已经写了方格数，可以不附图。
 
 如果题目是关于具体的柱状图/条形图、饼图或折线图数据（不是问“什么是柱状图”这类定义题），不要用照片。把数据系列写进 metadata.chart，前端会画图。没有 metadata.chart 时，不要写“看图/见下图”。`,
     user_en: `Generate a diagnostic test for this student. Inputs: {{student_profile}}.
@@ -65,11 +67,12 @@ IMPORTANT (feature extraction / metadata):
         labels.length === values.length >= 2. Repeat the same labels and values in the stem. Put axis units in yLabel (e.g. "mm"). The frontend draws the chart with Chart.js. Do NOT write "look at the chart" without metadata.chart.
         If the question asks which unit is on the chart, put that unit ONLY on the axis (yLabel), never in content_en or content_cn. Bad: "rainfall in millimeters". Good: "Which unit is used in a bar chart showing monthly rainfall?" with yLabel "mm".
 - For column arithmetic or labeled geometry, metadata MAY/MUST (per system rules) ALSO include:
-    "figure": { "kind":"vertical_arith"|"rectangle"|"square"|"triangle"|"circle", ... }
+    "figure": { "kind":"vertical_arith"|"rectangle"|"square"|"triangle"|"circle"|"shape_pair", ... }
       vertical_arith: op add|sub, top/bottom digit strings (or nums[0], nums[1])
       rectangle/square: length, width, unit, ask area|perimeter
       triangle: base, height, unit, ask area
       circle: radius and/or diameter, unit (no area formula)
+      shape_pair: a and b each have width and height, no measurement labels; the larger shape matches the answer
 - For NON-math questions, metadata can be any stable JSON object (fields may differ by subject).
 - For vocabulary-style questions, prefer this stable shape (all free-text values in English):
         {"type":"vocabulary","word":"apple","context":"fruit"}
@@ -110,7 +113,7 @@ The plan is an array of integers with length {{num_questions}}. For question i (
     "chart": { "type": "bar"|"pie"|"line", "labels": string[], "values": number[], "title": string|null, "yLabel": string|null }
         labels.length === values.length >= 2。题干里重复同一组 labels/values。坐标轴单位写在 yLabel（例如 "mm"）。前端会用 Chart.js 画图。没有 metadata.chart 时不要写“看图”。
         若题目问的是单位，单位只能出现在图的坐标轴上，不能写进题干。错误："rainfall in millimeters"。正确："条形图显示每月降雨量，单位是什么？" 且 yLabel 为 "mm"。
-- 竖式或标注几何时，按系统规则在 metadata 中加 figure：vertical_arith / rectangle / square / triangle / circle（字段见系统提示）。
+- 竖式、标注几何，或让学生观察两个形状时，按系统规则在 metadata 中加 figure：vertical_arith / rectangle / square / triangle / circle / shape_pair（字段见系统提示）。
 - 非数学题的 metadata 可以是任意稳定的 JSON 对象（不同学科字段可以不一样）。
 - 如果是“词汇/概念类”题目，建议使用这种稳定形状（自由文本全英文）：
         {"type":"vocabulary","word":"apple","context":"fruit"}

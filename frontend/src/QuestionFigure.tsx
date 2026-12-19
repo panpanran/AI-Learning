@@ -77,11 +77,42 @@ function CircleFigure({ spec }: { spec: Extract<QuestionFigureSpec, { kind: 'cir
     )
 }
 
+function ShapePairFigure({ spec }: { spec: Extract<QuestionFigureSpec, { kind: 'shape_pair' }> }) {
+    const area = (side: { width: number; height: number }) => side.width * side.height
+    const maxArea = Math.max(area(spec.a), area(spec.b), 1)
+    const sizeOf = (side: { width: number; height: number }) => {
+        const scale = 108 / Math.sqrt(maxArea)
+        return {
+            w: Math.max(42, side.width * scale),
+            h: Math.max(32, side.height * scale),
+        }
+    }
+    const a = sizeOf(spec.a)
+    const b = sizeOf(spec.b)
+    const baseY = 148
+    return (
+        <svg
+            viewBox="0 0 360 190"
+            width="360"
+            height="190"
+            role="img"
+            aria-label="Shape A and Shape B"
+            style={{ marginTop: 10, maxWidth: '100%' }}
+        >
+            <rect x={90 - a.w / 2} y={baseY - a.h} width={a.w} height={a.h} fill="#eef5ff" stroke="#2b6cb0" strokeWidth="3" rx="4" />
+            <text x="90" y="172" textAnchor="middle" fontSize="16" fill="#1a365d">A</text>
+            <rect x={270 - b.w / 2} y={baseY - b.h} width={b.w} height={b.h} fill="#fff5f5" stroke="#c53030" strokeWidth="3" rx="4" />
+            <text x="270" y="172" textAnchor="middle" fontSize="16" fill="#1a365d">B</text>
+        </svg>
+    )
+}
+
 export default function QuestionFigure({ spec }: { spec: QuestionFigureSpec | null }) {
     if (!spec) return null
     if (spec.kind === 'vertical_arith') return <VerticalArith spec={spec} />
     if (spec.kind === 'rectangle' || spec.kind === 'square') return <RectFigure spec={spec} />
     if (spec.kind === 'triangle') return <TriangleFigure spec={spec} />
     if (spec.kind === 'circle') return <CircleFigure spec={spec} />
+    if (spec.kind === 'shape_pair') return <ShapePairFigure spec={spec} />
     return null
 }

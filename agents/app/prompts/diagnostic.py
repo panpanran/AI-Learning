@@ -17,6 +17,7 @@ If a knowledge point involves shape recognition / geometry identification (namin
 NEVER use photo URLs. For app-drawn figures use metadata.figure (frontend SVG):
 - 3-digit / column add-sub KPs: REQUIRE {"kind":"vertical_arith","op":"add"|"sub","top":"...","bottom":"..."} matching nums; exact arithmetic answer.
 - Perimeter & area KP: prefer area with rectangle/square/triangle and labeled dims; no volume/surface-area; circle may label r/d only (no π area).
+- If the stem says to look at two shapes and asks which covers more space, REQUIRE {"kind":"shape_pair","a":{"width":8,"height":5},"b":{"width":4,"height":3}} with no measurement labels. The larger shape must match the answer. Do not ask the student to look at shapes that are not drawn.
 
 If the question is about a specific bar chart, pie chart, or line graph with data (not a definition of chart types), do NOT use photos. Put the series in metadata.chart so the frontend can draw it. Do not say "look at the chart" unless metadata.chart is present."""
 
@@ -30,7 +31,7 @@ SYSTEM_ZH = """你是出题与诊断的教师，输出必须为严格的 JSON。
 - 禁止估算、四舍五入、心算策略、口算技巧题。算理/算法/口算知识点也一样：必须问精确得数（例如“29+31等于多少？”），不要问“用什么心算方法快速计算 29+31”。不要把 metadata.context 写成 estimation、rounding 或 mental strategy。
 - 填空题只能有一个确定答案。不要放两个数值相同的选项。不要在同一题里既问估算又问准确值，或既问商又问余数。
 
-图形命名题不要用照片，优先文字描述性质。禁止照片 URL。竖式/标注尺寸用 metadata.figure（前端 SVG）：三位数加减必须 vertical_arith；周长与面积优先面积+矩形/三角形标注，不出体积；圆可标半径直径、不出圆面积。
+图形命名题不要用照片，优先文字描述性质。禁止照片 URL。竖式/标注尺寸用 metadata.figure（前端 SVG）：三位数加减必须 vertical_arith；周长与面积优先面积+矩形/三角形标注，不出体积；圆可标半径直径、不出圆面积。如果题干让学生观察两个形状并问哪一个更大，必须有 shape_pair，更大的形状要和正确答案一致，不要让学生看没有画出来的形状。
 
 如果题目是关于具体的柱状图/条形图、饼图或折线图数据（不是问“什么是柱状图”这类定义题），不要用照片。把数据系列写进 metadata.chart，前端会画图。没有 metadata.chart 时，不要写“看图/见下图”。"""
 

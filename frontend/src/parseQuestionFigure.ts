@@ -1,4 +1,4 @@
-export type FigureKind = 'vertical_arith' | 'rectangle' | 'square' | 'triangle' | 'circle'
+export type FigureKind = 'vertical_arith' | 'rectangle' | 'square' | 'triangle' | 'circle' | 'shape_pair'
 
 export type VerticalArithFigure = {
     kind: 'vertical_arith'
@@ -32,7 +32,18 @@ export type CircleFigure = {
     ask?: 'radius' | 'diameter' | 'circumference'
 }
 
-export type QuestionFigureSpec = VerticalArithFigure | RectFigure | TriangleFigure | CircleFigure
+export type ShapePairSide = {
+    width: number
+    height: number
+}
+
+export type ShapePairFigure = {
+    kind: 'shape_pair'
+    a: ShapePairSide
+    b: ShapePairSide
+}
+
+export type QuestionFigureSpec = VerticalArithFigure | RectFigure | TriangleFigure | CircleFigure | ShapePairFigure
 
 function asRecord(v: unknown): Record<string, unknown> | null {
     return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
@@ -119,5 +130,21 @@ export function parseQuestionFigure(metadata: unknown): QuestionFigureSpec | nul
         }
     }
 
+    if (kind === 'shape_pair') {
+        const a = parsePairSide(fig.a)
+        const b = parsePairSide(fig.b)
+        if (!a || !b) return null
+        return { kind: 'shape_pair', a, b }
+    }
+
     return null
+}
+
+function parsePairSide(raw: unknown): { width: number; height: number } | null {
+    const side = asRecord(raw)
+    if (!side) return null
+    const width = finiteNumber(side.width ?? side.w)
+    const height = finiteNumber(side.height ?? side.h)
+    if (width == null || height == null || width <= 0 || height <= 0) return null
+    return { width, height }
 }

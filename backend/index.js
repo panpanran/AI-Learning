@@ -459,7 +459,7 @@ const {
     nextTopUpSpec,
     MAX_QUESTION_TOP_UPS,
 } = require('./lib/questionTopUp');
-const { ensureQuestionFigure } = require('./lib/questionFigure');
+const { ensureQuestionFigure, questionMissingRequiredVisual, stampStoredQuestionFigure } = require('./lib/questionFigure');
 const { assessAndRepair } = require('./lib/questionIntegrity');
 const { ensureCurricula } = require('./lib/curricula/seed');
 
@@ -1936,7 +1936,7 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
         return ensureQuestionFigure(q, {
             kpRow: Number.isInteger(kid) ? kpRowByIdForSelect.get(kid) : null,
         });
-    });
+    }).filter((q) => q && !questionMissingRequiredVisual(q));
 
     const kpFilterId = (knowledgePointId != null ? Number(knowledgePointId) : null);
     const avoidKpId = (avoidMetadataKnowledgePointId != null ? Number(avoidMetadataKnowledgePointId) : null);
@@ -1993,6 +1993,10 @@ async function dbFirstSelectAndMaybeGenerateWithGpt({
         const { questionHasOpenRange } = require('./lib/questionIntegrity');
         if (isMentalStrategyQuestion(mapped)) return null;
         if (questionHasOpenRange(mapped)) return null;
+        ensureQuestionFigure(mapped, {
+            kpRow: Number.isInteger(kpId) ? kpRowByIdForSelect.get(kpId) : null,
+        });
+        if (questionMissingRequiredVisual(mapped)) return null;
         return mapped;
     };
 
@@ -4371,7 +4375,7 @@ app.get('/api/history/full', async (req, res) => {
         sql += ' ORDER BY h.created_at DESC LIMIT 500';
 
         const r2 = await pool.query(sql, params);
-        return res.json({ history: r2.rows });
+        return res.json({ history: (r2.rows || []).map((row) => stampStoredQuestionFigure(row)) });
     } catch (e) {
         return res.status(401).json({ error: 'Invalid token' });
     }
@@ -4753,7 +4757,7 @@ app.get('/api/questions/by-ids', async (req, res) => {
              WHERE id = ANY($1::int[])`,
             [uniqueIds]
         );
-        return res.json({ questions: r.rows });
+        return res.json({ questions: (r.rows || []).map((row) => stampStoredQuestionFigure(row)) });
     } catch (e) {
         return res.status(401).json({ error: 'Invalid token' });
     }
